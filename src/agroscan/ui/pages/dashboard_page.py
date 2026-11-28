@@ -34,13 +34,15 @@ class DashboardPage(ScrollPage):
         self.body.addWidget(self.header)
 
         self._cards_grid = QGridLayout()
-        self._cards_grid.setSpacing(24)
+        self._cards_grid.setSpacing(18)
+        for col in range(4):
+            self._cards_grid.setColumnStretch(col, 1)
         self.body.addLayout(self._cards_grid)
 
         # Review Status Breakdown (3.4.5.2)
         self.review_status_card = SectionCard(tr("dashboard.review_status_section"))
-        pills_row = QHBoxLayout()
-        pills_row.setSpacing(12)
+        pills_grid = QGridLayout()
+        pills_grid.setSpacing(10)
         self.pill_pending = QLabel("")
         self.pill_pending.setObjectName("ReviewPill")
         self.pill_pending.setProperty("kind", "pending")
@@ -53,10 +55,12 @@ class DashboardPage(ScrollPage):
         self.pill_failed = QLabel("")
         self.pill_failed.setObjectName("ReviewPill")
         self.pill_failed.setProperty("kind", "failed")
-        for pill in (self.pill_pending, self.pill_reinspect, self.pill_passed, self.pill_failed):
-            pills_row.addWidget(pill)
-        pills_row.addStretch()
-        self.review_status_card.body.addLayout(pills_row)
+        for idx, pill in enumerate((self.pill_pending, self.pill_reinspect, self.pill_passed, self.pill_failed)):
+            pill.setWordWrap(True)
+            pill.setMinimumWidth(0)
+            pills_grid.addWidget(pill, idx // 4, idx % 4)
+            pills_grid.setColumnStretch(idx % 4, 1)
+        self.review_status_card.body.addLayout(pills_grid)
         self.body.addWidget(self.review_status_card)
 
         # Order Progress Table (3.4.5.2)

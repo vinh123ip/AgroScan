@@ -139,6 +139,11 @@ class ConnectionSettingsForm(QWidget):
         self.station_name = self._make_line("STATION-01")
         self.camera_combo = QComboBox()
         self.camera_combo.setObjectName("FormCombo")
+        self.camera_combo.setMinimumWidth(0)
+        self.camera_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.camera_combo.setMinimumContentsLength(10)
         refresh = QPushButton("Refresh")
         refresh.setObjectName("SecondaryButton")
         refresh.setFixedHeight(42)
@@ -150,6 +155,11 @@ class ConnectionSettingsForm(QWidget):
         station_form.addRow(self._label("Camera"), camera_row)
         self.language_combo = QComboBox()
         self.language_combo.setObjectName("FormCombo")
+        self.language_combo.setMinimumWidth(0)
+        self.language_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.language_combo.setMinimumContentsLength(8)
         for code, label in SUPPORTED_LANGUAGES:
             self.language_combo.addItem(label, userData=code)
         station_form.addRow(self._label(tr("settings.language_label")), self.language_combo)
@@ -160,7 +170,9 @@ class ConnectionSettingsForm(QWidget):
         actions = QHBoxLayout()
         self.saved_label = QLabel("")
         self.saved_label.setObjectName("HintLabel")
-        actions.addWidget(self.saved_label)
+        self.saved_label.setWordWrap(True)
+        self.saved_label.setMinimumWidth(0)
+        actions.addWidget(self.saved_label, 1)
         actions.addStretch()
         self.btn_test_all = QPushButton("Test All")
         self.btn_test_all.setObjectName("SecondaryButton")
@@ -170,7 +182,7 @@ class ConnectionSettingsForm(QWidget):
         self.btn_save.setObjectName("PrimaryButton")
         for btn in (self.btn_test_all, self.btn_reset, self.btn_save):
             btn.setFixedHeight(44)
-            btn.setMinimumWidth(120)
+            btn.setMinimumWidth(105)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             actions.addWidget(btn)
         layout.addLayout(actions)
@@ -207,6 +219,7 @@ class ConnectionSettingsForm(QWidget):
     def _make_line(placeholder: str) -> QLineEdit:
         field = QLineEdit()
         field.setObjectName("FormField")
+        field.setMinimumWidth(0)
         field.setPlaceholderText(placeholder)
         return field
 

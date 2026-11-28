@@ -345,6 +345,12 @@ QToolTip {
     min-width: 148px;
 }
 
+#InlineFormLabel {
+    font-size: 14px;
+    font-weight: 600;
+    color: #334155;
+}
+
 #FormField,
 #ReadOnlyField,
 #NotesField {

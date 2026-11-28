@@ -314,7 +314,7 @@ class VlmResultPanel(QWidget):
         self._clear_grid(self.defect_grid)
         if analysis.defects:
             for col, head in enumerate(("Class", "Count", "Severity", "Conf.")):
-                self.defect_grid.addWidget(self._cell(head, "FormLabel"), 0, col)
+                self.defect_grid.addWidget(self._cell(head, "InlineFormLabel"), 0, col)
             for row, defect in enumerate(analysis.defects, start=1):
                 severity_name = (
                     "VlmCritical" if defect.severity == DefectSeverity.CRITICAL else "VlmValue"
@@ -342,7 +342,7 @@ class VlmResultPanel(QWidget):
         else:
             self.ocr_note.setVisible(False)
             for row, item in enumerate(ocr.fields):
-                self.ocr_grid.addWidget(self._cell(item.label, "FormLabel"), row * 2, 0)
+                self.ocr_grid.addWidget(self._cell(item.label, "InlineFormLabel"), row * 2, 0)
                 self.ocr_grid.addWidget(
                     self._cell(item.value, tooltip=f"OCR confidence {item.confidence:.0%}"), row * 2, 1
                 )

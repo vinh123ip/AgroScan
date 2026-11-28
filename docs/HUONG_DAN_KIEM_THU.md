@@ -13,7 +13,7 @@ AgroScan là ứng dụng Desktop Windows kiểm tra chất lượng nông sản
 - **Đánh giá nghiệp vụ (`rule_engine.py`):** Python tính toán deterministic `PASS / FAIL / NEEDS_REVIEW` theo tiêu chí lưu trong DB (`gt`/`ge` & cờ loại trừ `exclusion`).
 - **Phân tích chuyên sâu VLM (`vlm_client.py` ↔ `server/qwen_service.py`):** HTTP REST JSON Schema 1.0 (`docs/api/vlm_analysis.schema.json`), kết nối LM Studio (`127.0.0.1:1234`) hoặc bridge mặc định (`127.0.0.1:8000`).
 - **Cơ sở dữ liệu PostgreSQL v1.2 (`scripts/db_v1_2/` & `postgres_repository.py`):** Schema `agroscan` gồm **15 bảng, 19 khóa ngoại, 3 views** (`current_selections`, `latest_lot_decisions`, `box_rule_counts`) và cơ chế bảo toàn ảnh gốc SHA-256 trước khi vẽ bounding box (`evidence_service.py`).
-- **Báo cáo (`pdf_report_service.py`):** Xuất chứng nhận PDF từng phiên (`reportlab`) và file Excel 3-sheet (`openpyxl`: `Order Summary`, `Inspection Sessions`, `Evidence Integrity`) luôn chuẩn tiếng Anh.
+- **Báo cáo (`pdf_report_service.py`):** Xuất chứng nhận PDF từng phiên, báo cáo tổng hợp PDF 6 mục (`reportlab`) và file Excel 9-sheet (`openpyxl`: `DB v1.2 Overview`, `Lot & Order Summary`, `Boxes & Sample Plan`, `Inspection Attempts`, `Batches Images & Units`, `Catalog & Quality Rules`, `Sampling Rules (AQL)`, `Signed Lot Decisions`, `Users & Audit Logs`) đối chiếu trực tiếp toàn bộ 15 bảng & 3 views của Database Design v1.2, luôn chuẩn tiếng Anh.
 
 ---
 
@@ -58,7 +58,7 @@ python run.py
 | `DEMO-V12-01` | Apple (Táo) | Nhập 3 thùng. Profile đã gắn, kế hoạch lấy mẫu **chưa khóa** (`active_revision = NULL`). |
 | `DEMO-V12-02` | Orange (Cam) | Bổ sung thùng thứ 4 (`04/04`), chuyển từ revision 1 → 2. Vị trí 1 ở revision 2 thay thùng không tiếp cận được qua `sample_selections.replaces_id`, giữ lịch sử & lý do. Hỗ trợ scan token `00000000-0000-4000-8000-000000120024`. |
 | `DEMO-V12-03` | Banana (Chuối) | Attempt `INS--120311` đang ở trạng thái `draft`, có sẵn 1 batch, ảnh đếm và quan sát. |
-| `DEMO-V12-04` | Shrimp (Tôm) | Attempt `INS--120411` ở trạng thái `submitted` chờ Reviewer (2 batch, 2 ảnh đếm, 1 ảnh bổ sung, 4 vật thể). Thùng `AGS:DEMO-V12-04-02/03` chưa kiểm, sẵn sàng test luồng kiểm mới. |
+| `DEMO-V12-04` | Shrimp (Tôm) | Attempt `INS--120411` ở trạng thái `submitted` chờ Reviewer (2 batch, 2 ảnh đếm, 1 ảnh bổ sung, 4 vật thể). Thùng `AGS:DEMO-V12-04-02/03` chưa kiểm ở trạng thái seed ban đầu, sẵn sàng test luồng kiểm mới (**chỉ mở được 1 lần sau mỗi lần reset** nếu Reviewer chốt Pass/Fail). |
 | `DEMO-V12-05` | Squid (Mực) | Thùng 1 có tái kiểm (`INS--120511` → `INS--120512` qua `previous_id`), thùng 2 không phù hợp. Với `d = 1, Ac = 0, Re = 1`, khuyến nghị là `reject`, nhưng Reviewer ký RSA-PSS/SHA-256 `approve` theo ngoại lệ có `override_reason`. |
 
 > **Phân biệt thay thùng vs Tái kiểm:** Thùng chưa kiểm nhưng không tiếp cận được → thay thùng (`sample_selections.replaces_id`). Thùng đã kiểm nhưng bằng chứng chưa đủ → tái kiểm (`inspections.previous_id`).
@@ -95,6 +95,34 @@ FROM (
 ) signed;
 ```
 
+### 3.4. Reset DB demo 1 lệnh (`--reset-demo-db`)
+
+Để đưa database dev về trạng thái sạch trước mỗi buổi kiểm thử hoặc bảo vệ đồ án:
+
+```powershell
+python run.py --reset-demo-db
+```
+
+- **Xác thực & bảo vệ an toàn:**
+  - Chỉ cho phép chạy khi tên database (`AGROSCAN_DB_NAME`) kết thúc bằng `_dev` (ví dụ `agroscan_dev`).
+  - Đọc thông tin quản trị từ `AGROSCAN_DB_ADMIN_USER` (mặc định `postgres`) và `AGROSCAN_DB_ADMIN_PASSWORD` trong `.env` (hoặc hỏi nhập mật khẩu ẩn nếu chưa khai báo).
+  - Yêu cầu gõ chính xác `RESET` trước khi thực hiện `DROP SCHEMA agroscan CASCADE` và nạp lại `01_schema.sql` → `02_seed.sql` → `03_grant_app.sql`.
+- **3 tài khoản dev được tạo sẵn** *(chỉ dùng cho DB dev)*:
+  - **Admin:** `admin` / `admin123`
+  - **Inspector:** `inspector` / `inspector123`
+  - **Reviewer:** `reviewer` / `reviewer123`
+- **5 đơn hàng mới (`fresh`) đã tự khóa kế hoạch lấy mẫu theo seed cố định** *(mã QR mẫu giống hệt nhau sau mỗi lần reset)*:
+
+| Mã đơn | Sản phẩm | Cỡ mẫu (`n/N`) | Mã QR thuộc mẫu (mở kiểm được ngay) |
+|---|---|---:|---|
+| `DEMO-F-01` | `BANANA` | `2/5` | `AGS:DEMO-F-01-02/05`, `AGS:DEMO-F-01-05/05` |
+| `DEMO-F-02` | `APPLE` | `2/4` | `AGS:DEMO-F-02-03/04`, `AGS:DEMO-F-02-04/04` |
+| `DEMO-F-03` | `ORANGE` | `3/13` | `AGS:DEMO-F-03-04/13`, `AGS:DEMO-F-03-12/13`, `AGS:DEMO-F-03-13/13` |
+| `DEMO-F-04` | `SHRIMP` | `2/3` | `AGS:DEMO-F-04-02/03`, `AGS:DEMO-F-04-03/03` |
+| `DEMO-F-05` | `SQUID` | `5/20` | `AGS:DEMO-F-05-02/20`, `AGS:DEMO-F-05-13/20`, `AGS:DEMO-F-05-14/20`, `AGS:DEMO-F-05-17/20`, `AGS:DEMO-F-05-18/20` |
+
+> **Nâng cấp DB sẵn có mà không cần reset:** Mở pgAdmin 4 Query Tool và chạy lại [`02_seed.sql`](../scripts/db_v1_2/02_seed.sql) và [`03_grant_app.sql`](../scripts/db_v1_2/03_grant_app.sql) để bổ sung bảng quy tắc `DEMO-ISO2859-1-GII` (1–9999 thùng) và quyền ghi cho `agro_user` khi **Data Import** tự động khóa kế hoạch lấy mẫu.
+
 ---
 
 ## 4. Các chế độ khởi chạy Ứng dụng
@@ -119,13 +147,21 @@ FROM (
 
 ### 5.1. Kiểm thử PostgreSQL v1.2 trực tiếp (`python run.py`)
 
-1. Đăng nhập bằng tài khoản Admin vừa tạo qua `--create-admin`.
+*(Khuyến nghị chạy `python run.py --reset-demo-db` trước khi bắt đầu để có sẵn 3 tài khoản `admin`/`admin123`, `inspector`/`inspector123`, `reviewer`/`reviewer123` và 5 đơn `DEMO-F-01` → `DEMO-F-05`.)*
+
+1. Đăng nhập bằng tài khoản **Admin** (`admin` / `admin123`).
 2. Vào **Box Intake**: tra `AGS:DEMO-V12-02-04/04` và thử nhập UUID token `00000000-0000-4000-8000-000000120024` → phải trỏ về cùng thùng `04/04` của đơn Cam.
-3. Vào **Data Import**: kiểm tra 5 đơn `DEMO-V12-01` → `DEMO-V12-05`.
+3. Vào **Data Import**: kiểm tra các đơn seed `DEMO-V12-01` → `DEMO-V12-05` và 5 đơn mới `DEMO-F-01` → `DEMO-F-05` (cột **Sample Boxes** hiển thị các thùng được chọn). Thử nạp thêm 1 file CSV mới → hệ thống tự khóa kế hoạch lấy mẫu ngẫu nhiên theo bảng AQL demo và hiển thị ngay danh sách thùng mẫu.
 4. Vào **Dashboard**: kiểm tra lô chưa khóa (`DEMO-V12-01`) hiển thị dấu gạch ngang; lô Mực (`DEMO-V12-05`) hiển thị 2 thùng đã duyệt và quyết định ngoại lệ `approve`.
-5. Vào **Users**: tạo 1 tài khoản `Inspector` và 1 tài khoản `Reviewer`.
-6. Đăng nhập **Inspector**, mở thùng `AGS:DEMO-V12-04-02/03`, nạp ảnh bằng **Import original** hoặc **Simulation Feed**, chụp ít nhất 1 ảnh có detector phát hiện vật thể, xác nhận độ phủ toàn thùng (**Confirm whole-box coverage**) khi nộp.
-7. Đăng nhập **Reviewer** độc lập (khác người nộp), vào **Review Queue** để kiểm tra ảnh, SHA-256 và duyệt; sau đó mở **Inspection History** thêm **Attributed Note** và kiểm tra lại rằng bản kê đã ký của lô `DEMO-V12-05` không bị thay đổi.
+5. Đăng nhập **Inspector** (`inspector` / `inspector123`), vào **Box Intake**:
+   - Thử quét thùng **ngoài mẫu** như `AGS:DEMO-F-03-01/13` → giao diện hiện danh sách **Sample Boxes** (`04, 12, 13 (3/13)`), báo banner đỏ `ERR_BOX_NOT_SAMPLED` và khóa nút **Start Inspection**.
+   - Quét thùng **thuộc mẫu** `AGS:DEMO-F-01-02/05` (hoặc `AGS:DEMO-F-03-04/13`, `AGS:DEMO-V12-04-02/03`), nạp ảnh bằng **Import original** hoặc **Simulation Feed**, chụp ít nhất 1 ảnh có detector phát hiện vật thể, xác nhận độ phủ toàn thùng (**Confirm whole-box coverage**) khi nộp.
+6. Đăng nhập **Reviewer** độc lập (`reviewer` / `reviewer123`), vào **Review Queue** để kiểm tra ảnh, SHA-256 và duyệt; sau đó mở **Inspection History** thêm **Attributed Note** và kiểm tra lại rằng bản kê đã ký của lô `DEMO-V12-05` không bị thay đổi.
+
+> **Mẹo để test lại nhiều lần:**
+> - Khi Reviewer chọn **Pass** hoặc **Fail**, thùng đó đã kết thúc và PostgreSQL chặn mở lại (`ERR_BOX_RESOLVED` theo D-021).
+> - Nếu muốn test kiểm lại trên **chính thùng đó**, Reviewer hãy chọn **Re-inspect**.
+> - Nếu đã lỡ chốt Pass/Fail, hãy chuyển sang thùng mẫu khác (ví dụ `DEMO-F-05` có 5 thùng mẫu), nhập đơn mới qua **Data Import**, hoặc chạy lại `python run.py --reset-demo-db`.
 
 ### 5.2. Bộ ca kiểm thử thủ công 12 chức năng (TC01 → TC12 trên `python run.py --demo`)
 
@@ -137,7 +173,7 @@ FROM (
 | **TC04 · Đánh giá & Gửi** | **Finish Inspection → Submit for Review**. Thử thêm thùng khác với **Rotten Bananas**. | Ca tươi đề xuất `PASS`, ca thối đề xuất `FAIL`. Phiên sau khi gửi xuất hiện ở **Review Queue**. |
 | **TC05 · Kiểm duyệt** | Đăng nhập Reviewer, mở phiên vừa gửi, bấm ảnh xem SHA-256, chọn **Pass / Fail / Re-inspect**. | Ảnh hiển thị trạng thái `Verified`, phiên rời hàng đợi, ca `Re-inspect` cho phép kiểm lại. |
 | **TC06 · Lịch sử & Song ngữ** | Chuyển **EN / VI** trong lúc thao tác và mở **Inspection History**. | Giao diện đổi ngôn ngữ tức thì mà không mất phiên đang mở; lịch sử tách biệt khuyến nghị máy & quyết định người duyệt. |
-| **TC07 · Xuất PDF / Excel** | Xuất PDF phiên từ History; vào **Reports** lọc ngày/sản phẩm rồi xuất PDF & Excel. | PDF mở được có ảnh + hash; Excel có đủ 3 sheets **Order Summary**, **Inspection Sessions**, **Evidence Integrity** chuẩn tiếng Anh. |
+| **TC07 · Xuất PDF / Excel** | Xuất PDF phiên từ History; vào **Reports** lọc ngày/sản phẩm rồi xuất PDF & Excel. | PDF tổng hợp đủ 6 mục + hash; Excel đủ 9 sheets bao phủ 15 bảng & 3 views của DB v1.2 chuẩn tiếng Anh. |
 | **TC08 · Nhập đơn CSV/XLSX** | Admin mở **Data Import**, nạp file có cả dòng hợp lệ, product code lạ và `total_boxes=0`. | Preview chỉ rõ dòng lỗi, nút **Import Valid Orders to DB** chỉ lưu các đơn hợp lệ. |
 | **TC09 · Tiêu chí & RBAC** | Admin mở **Catalog**, thử nhập trùng tên lỗi rồi sửa hợp lệ và lưu; so sánh menu với Inspector. | Báo xung đột trùng lớp; lưu thành công đồng bộ sang Box Intake; Inspector không thấy menu Admin. |
 | **TC10 · Quản lý Users** | Admin vào **Users**, tạo tài khoản thử, đăng nhập thử rồi vô hiệu hóa tài khoản đó. | Tài khoản hoạt động đăng nhập được; sau khi vô hiệu hóa bị từ chối đăng nhập. |

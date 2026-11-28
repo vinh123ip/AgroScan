@@ -28,30 +28,23 @@ class StatCardWidget(QFrame):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("StatCard")
-        self._init_shadow()
+        self.setMinimumWidth(0)
         self._init_ui(title, value, note)
 
     # ------------------------------------------------------------------
     # Private init helpers
     # ------------------------------------------------------------------
 
-    def _init_shadow(self) -> None:
-        """Thêm hiệu ứng đổ bóng tạo chiều sâu cho thẻ."""
-        shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(24)
-        shadow.setColor(QColor(15, 23, 42, 16))
-        shadow.setOffset(0, 4)
-        self.setGraphicsEffect(shadow)
-
     def _init_ui(self, title: str, value: str, note: str) -> None:
         """Khởi tạo layout và các label bên trong thẻ."""
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.setSpacing(12)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(8)
 
         title_label = QLabel(title)
         title_label.setObjectName("CardTitle")
         title_label.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        title_label.setWordWrap(True)
 
         value_label = QLabel(value)
         value_label.setObjectName("CardValue")
@@ -60,6 +53,7 @@ class StatCardWidget(QFrame):
         note_label = QLabel(note)
         note_label.setObjectName("CardNote")
         note_label.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        note_label.setWordWrap(True)
 
         layout.addWidget(title_label)
         layout.addWidget(value_label)

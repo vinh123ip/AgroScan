@@ -126,9 +126,23 @@ class LiveInspectionPage(QWidget):
     # ------------------------------------------------------------------
 
     def _init_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(40, 28, 40, 28)
-        root.setSpacing(18)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        page_scroll = QScrollArea()
+        page_scroll.setObjectName("PageScrollArea")
+        page_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        page_scroll.setWidgetResizable(True)
+        page_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        page_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+
+        page_content = QWidget()
+        page_content.setObjectName("ScrollContent")
+        page_content.setMinimumWidth(0)
+        root = QVBoxLayout(page_content)
+        root.setContentsMargins(32, 24, 32, 24)
+        root.setSpacing(16)
 
         # Session header
         header = QHBoxLayout()
@@ -136,8 +150,10 @@ class LiveInspectionPage(QWidget):
         title_col.setSpacing(6)
         self.page_title_label = QLabel(tr("live.title"))
         self.page_title_label.setObjectName("PageTitleSmall")
+        self.page_title_label.setWordWrap(True)
         self.session_label = QLabel("No active session")
         self.session_label.setObjectName("PageSubtitle")
+        self.session_label.setWordWrap(True)
         title_col.addWidget(self.page_title_label)
         title_col.addWidget(self.session_label)
         header.addLayout(title_col, 1)
@@ -146,10 +162,13 @@ class LiveInspectionPage(QWidget):
         root.addLayout(header)
 
         body = QHBoxLayout()
-        body.setSpacing(20)
+        body.setSpacing(18)
         body.addLayout(self._build_camera_column(), 3)
-        body.addWidget(self._build_side_panel())
+        body.addWidget(self._build_side_panel(), 1)
         root.addLayout(body, 1)
+
+        page_scroll.setWidget(page_content)
+        outer.addWidget(page_scroll)
 
     def _build_camera_column(self) -> QVBoxLayout:
         column = QVBoxLayout()
@@ -159,27 +178,37 @@ class LiveInspectionPage(QWidget):
         source_bar = QHBoxLayout()
         source_bar.setSpacing(10)
         source_lbl = QLabel("Feed Source:")
-        source_lbl.setObjectName("FormLabel")
+        source_lbl.setObjectName("InlineFormLabel")
         source_bar.addWidget(source_lbl)
 
         self.feed_mode_combo = QComboBox()
         self.feed_mode_combo.setObjectName("FormCombo")
         self.feed_mode_combo.addItem("🎥  Physical Camera (Live)", userData="camera")
         self.feed_mode_combo.addItem("🧪  Simulation Feed (Demo / D-031)", userData="simulation")
-        self.feed_mode_combo.setFixedWidth(270)
-        source_bar.addWidget(self.feed_mode_combo)
+        self.feed_mode_combo.setMinimumWidth(150)
+        self.feed_mode_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.feed_mode_combo.setMinimumContentsLength(12)
+        source_bar.addWidget(self.feed_mode_combo, 1)
 
         self.sim_controls_widget = QWidget()
+        self.sim_controls_widget.setMinimumWidth(0)
         sim_layout = QHBoxLayout(self.sim_controls_widget)
         sim_layout.setContentsMargins(0, 0, 0, 0)
         sim_layout.setSpacing(8)
 
         sample_lbl = QLabel("Sample:")
-        sample_lbl.setObjectName("FormLabel")
+        sample_lbl.setObjectName("InlineFormLabel")
         sim_layout.addWidget(sample_lbl)
 
         self.sim_sample_combo = QComboBox()
         self.sim_sample_combo.setObjectName("FormCombo")
+        self.sim_sample_combo.setMinimumWidth(130)
+        self.sim_sample_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.sim_sample_combo.setMinimumContentsLength(10)
         self.sim_sample_combo.addItem("🍌 Fresh Bananas (Pass)", userData="fresh")
         self.sim_sample_combo.addItem("🍌 Bruised Bananas (Fail - 15% bruised)", userData="bruised")
         self.sim_sample_combo.addItem("🍌 Rotten Bananas (Fail - 1 critical rotten)", userData="rotten")
@@ -200,7 +229,7 @@ class LiveInspectionPage(QWidget):
 
         self.camera_stack = QStackedWidget()
         self.camera_stack.setObjectName("CameraFrame")
-        self.camera_stack.setMinimumHeight(380)
+        self.camera_stack.setMinimumHeight(280)
 
         self.video_widget = QVideoWidget()
         self._capture_session.setVideoOutput(self.video_widget)
@@ -252,7 +281,7 @@ class LiveInspectionPage(QWidget):
         sim_p_layout.setSpacing(0)
         self.sim_frame_label = QLabel()
         self.sim_frame_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.sim_frame_label.setMinimumHeight(380)
+        self.sim_frame_label.setMinimumHeight(280)
         sim_p_layout.addWidget(self.sim_frame_label)
         self.camera_stack.addWidget(sim_panel)
         self._sim_panel = sim_panel
@@ -260,16 +289,20 @@ class LiveInspectionPage(QWidget):
         column.addWidget(self.camera_stack, 1)
 
         controls = QHBoxLayout()
+        controls.setSpacing(8)
         self.camera_label = QLabel("")
         self.camera_label.setObjectName("HintLabel")
+        self.camera_label.setWordWrap(True)
+        self.camera_label.setMinimumWidth(0)
         controls.addWidget(self.camera_label, 1)
         self.btn_deep = QPushButton(tr("live.deep_btn"))
         self.btn_deep.setObjectName("SecondaryButton")
         self.btn_capture = QPushButton(tr("live.capture_btn"))
         self.btn_capture.setObjectName("PrimaryButton")
         self.btn_import = QPushButton(tr("live.import"))
+        self.btn_import.setObjectName("SecondaryButton")
         self.btn_import.clicked.connect(self._import_original)
-        for btn, width in ((self.btn_deep, 160), (self.btn_import, 130), (self.btn_capture, 160)):
+        for btn, width in ((self.btn_deep, 130), (self.btn_import, 110), (self.btn_capture, 140)):
             btn.setFixedHeight(44)
             btn.setMinimumWidth(width)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -281,21 +314,26 @@ class LiveInspectionPage(QWidget):
         cov_top = QHBoxLayout()
         cov_top.setSpacing(10)
         self.side_label = QLabel(tr("live.coverage.active_side"))
-        self.side_label.setObjectName("FormLabel")
+        self.side_label.setObjectName("InlineFormLabel")
         self.zone_combo = QComboBox()
         self.zone_combo.setObjectName("FormCombo")
-        self.zone_combo.setFixedWidth(185)
+        self.zone_combo.setMinimumWidth(130)
+        self.zone_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.zone_combo.setMinimumContentsLength(8)
         for z in BoxZone:
             self.zone_combo.addItem(tr(f"zone.{z.value}"), userData=z)
         self.auto_advance_check = QCheckBox(tr("live.coverage.auto_advance"))
         self.auto_advance_check.setChecked(True)
         self.coverage_status_label = QLabel("")
         self.coverage_status_label.setObjectName("HintLabel")
+        self.coverage_status_label.setWordWrap(True)
         cov_top.addWidget(self.side_label)
         cov_top.addWidget(self.zone_combo)
         cov_top.addWidget(self.auto_advance_check)
         cov_top.addStretch()
-        cov_top.addWidget(self.coverage_status_label)
+        cov_top.addWidget(self.coverage_status_label, 1)
         self.coverage_card.body.addLayout(cov_top)
 
         self.coverage_bar = QProgressBar()
@@ -335,7 +373,8 @@ class LiveInspectionPage(QWidget):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setFixedWidth(372)
+        scroll.setMinimumWidth(280)
+        scroll.setMaximumWidth(372)
 
         panel = QWidget()
         panel.setObjectName("ScrollContent")
@@ -367,9 +406,14 @@ class LiveInspectionPage(QWidget):
         scenario_row = QHBoxLayout()
         scenario_row.setSpacing(8)
         scenario_label = QLabel("Demo outcome")
-        scenario_label.setObjectName("FormLabel")
+        scenario_label.setObjectName("InlineFormLabel")
         self.scenario_combo = QComboBox()
         self.scenario_combo.setObjectName("FormCombo")
+        self.scenario_combo.setMinimumWidth(0)
+        self.scenario_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.scenario_combo.setMinimumContentsLength(8)
         self.scenario_combo.setToolTip(
             "DEMO MODE only: choose what the simulated AI service returns, "
             "to preview every state of the result panel."
@@ -387,6 +431,7 @@ class LiveInspectionPage(QWidget):
         next_card = SectionCard("Next Box")
         self.next_scan_field = QLineEdit()
         self.next_scan_field.setObjectName("FormField")
+        self.next_scan_field.setMinimumWidth(0)
         self.next_scan_field.setPlaceholderText("Scan next box to submit this one")
         next_card.body.addWidget(self.next_scan_field)
         self.error_label = QLabel("")

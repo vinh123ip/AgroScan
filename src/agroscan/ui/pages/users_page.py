@@ -67,19 +67,27 @@ class UsersPage(ScrollPage):
 
         self.username_field = QLineEdit()
         self.username_field.setObjectName("FormField")
+        self.username_field.setMinimumWidth(0)
         self.username_field.setPlaceholderText("e.g. inspector3")
 
         self.display_name_field = QLineEdit()
         self.display_name_field.setObjectName("FormField")
+        self.display_name_field.setMinimumWidth(0)
         self.display_name_field.setPlaceholderText("e.g. Shift B QC Inspector")
 
         self.role_combo = QComboBox()
         self.role_combo.setObjectName("FormCombo")
+        self.role_combo.setMinimumWidth(0)
+        self.role_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.role_combo.setMinimumContentsLength(8)
         for role in Role:
             self.role_combo.addItem(role.value, userData=role)
 
         self.password_field = QLineEdit()
         self.password_field.setObjectName("FormField")
+        self.password_field.setMinimumWidth(0)
         self.password_field.setEchoMode(QLineEdit.EchoMode.Password)
         self.password_field.setPlaceholderText("Leave blank to keep existing password (min 4 chars)")
 
@@ -98,6 +106,7 @@ class UsersPage(ScrollPage):
 
         self.status_label = QLabel("")
         self.status_label.setObjectName("HintLabel")
+        self.status_label.setWordWrap(True)
         editor_card.body.addWidget(self.status_label)
 
         actions = QHBoxLayout()
@@ -110,7 +119,7 @@ class UsersPage(ScrollPage):
 
         for btn in (self.btn_new, self.btn_toggle_active, self.btn_save):
             btn.setFixedHeight(42)
-            btn.setMinimumWidth(140)
+            btn.setMinimumWidth(115)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
         actions.addWidget(self.btn_new)

@@ -10,7 +10,8 @@ import psycopg2
 from psycopg2.extras import Json
 
 from agroscan.models.inspection_models import (
-    AiRecommendation, AttributedNote, AuditEvent, BoxCode, BoxZone, DefectCriterion, DetectionResult, EvidenceImage,
+    AiRecommendation, AttributedNote, AuditEvent, BoxCode, BoxZone, DatabaseReportSnapshot,
+    DefectCriterion, DetectionResult, EvidenceImage,
     InspectionRecord, InspectionSession, Order, OrderSummary, Product,
     QualityAssessmentResult, ReviewerDecision, ReviewRecord, SessionStatus,
 )
@@ -820,7 +821,7 @@ class PostgresRepository:
             summaries.append(summary)
         return summaries
 
-    def sample_progress(self) -> list[OrderSummary]:
+    def sample_progress(self, product_code: Optional[str] = None) -> list[OrderSummary]:
         """Count each active sample slot once, using its latest inspection attempt."""
         with self._connection() as conn, conn.cursor() as cur:
             orders = self._fetch_orders(conn)
@@ -829,7 +830,8 @@ class PostgresRepository:
                        count(*) FILTER (WHERE i.state='reviewed' AND i.box_result='conforming'),
                        count(*) FILTER (WHERE i.state='reviewed' AND i.box_result='nonconforming'),
                        count(*) FILTER (WHERE i.state IN ('submitted','reinspect')),
-                       count(*) FILTER (WHERE i.state='reinspect')
+                       count(*) FILTER (WHERE i.state='reinspect'),
+                       count(*) FILTER (WHERE i.state='draft')
                 FROM agroscan.current_selections s JOIN agroscan.boxes b ON b.id=s.box_id
                 LEFT JOIN LATERAL (
                     SELECT state,box_result FROM agroscan.inspections WHERE selection_id=s.id
@@ -839,11 +841,495 @@ class PostgresRepository:
             """)
             counts = {lot: values for lot, *values in cur.fetchall()}
         result = []
+        target_code = product_code.strip().upper() if product_code else None
         for order in orders.values():
-            total, passed, failed, pending, reinspect = counts.get(order.lot_id, (0, 0, 0, 0, 0))
-            result.append(OrderSummary(order, passed, failed, pending, total-passed-failed-pending,
-                                       reinspect, required_boxes=total))
+            if target_code and order.product.code.upper() != target_code:
+                continue
+            total, passed, failed, pending, reinspect, draft = counts.get(order.lot_id, (0, 0, 0, 0, 0, 0))
+            result.append(OrderSummary(
+                order, passed, failed, pending, total - passed - failed - pending,
+                reinspect, required_boxes=total, in_progress=draft,
+            ))
         return result
+
+    def report_snapshot(
+        self,
+        product_code: Optional[str] = None,
+        start: Optional[date] = None,
+        end: Optional[date] = None,
+    ) -> DatabaseReportSnapshot:
+        """Query all 15 base tables and 3 views of agroscan v1.2 for Reports, PDF, and Excel."""
+        target_prod = product_code.strip().upper() if product_code else None
+        schema_objects = [
+            ("users", "BASE TABLE", "Workstation accounts & reviewer privileges (RBAC)"),
+            ("products", "BASE TABLE", "Agricultural & aquatic product catalog"),
+            ("inspection_profiles", "BASE TABLE", "Versioned product profiles & detector settings"),
+            ("quality_rules", "BASE TABLE", "Defect ratio & zero-tolerance exclusion rules"),
+            ("sampling_rules", "BASE TABLE", "Verified AQL lot sampling lookup cells (n, Ac, Re)"),
+            ("orders", "BASE TABLE", "Imported purchase/shipment orders"),
+            ("lots", "BASE TABLE", "Shipment lots, declared boxes & locked sampling plans"),
+            ("boxes", "BASE TABLE", "Physical box register & UUID scan tokens"),
+            ("sample_selections", "BASE TABLE", "Sampled box slots & authorized replacements"),
+            ("inspections", "BASE TABLE", "Versioned inspection attempts & Maker-Checker reviews"),
+            ("inspection_batches", "BASE TABLE", "Physical sub-batches per inspection attempt"),
+            ("inspection_images", "BASE TABLE", "Immutable original & count images with SHA-256"),
+            ("observed_products", "BASE TABLE", "Detected physical units & per-rule AI/review findings"),
+            ("lot_decisions", "BASE TABLE", "RSA-PSS/SHA-256 signed lot manifests & outcomes"),
+            ("audit_logs", "BASE TABLE", "Immutable chronological audit & provenance log"),
+            ("current_selections", "VIEW", "Active non-replaced sample slots for latest plan revision"),
+            ("latest_lot_decisions", "VIEW", "Most recent signed lot decision per lot"),
+            ("box_rule_counts", "VIEW", "Distinct counted units & rule violations per inspection"),
+        ]
+
+        with self._connection() as conn, conn.cursor() as cur:
+            # 1. Exact counts across all 15 base tables and 3 views
+            union_sql = " UNION ALL ".join(
+                f"SELECT {idx} AS ord, '{name}' AS obj_name, (SELECT count(*) FROM agroscan.{name}) AS cnt"
+                for idx, (name, _, _) in enumerate(schema_objects)
+            )
+            cur.execute(f"SELECT ord, cnt FROM ({union_sql}) q ORDER BY ord")
+            raw_counts = {ord_idx: int(cnt) for ord_idx, cnt in cur.fetchall()}
+            table_counts = [
+                (name, kind, raw_counts.get(idx, 0), desc)
+                for idx, (name, kind, desc) in enumerate(schema_objects)
+            ]
+
+            # 2. Lots + Orders + Sampling Rules + Current Selections + Latest Lot Decisions
+            cur.execute("""
+                SELECT l.id, o.order_code, l.lot_code, coalesce(l.container_ref, ''),
+                       upper(p.code), p.name, p.category, coalesce(o.supplier, ''), coalesce(o.customer, ''),
+                       l.declared_boxes, l.locked_at,
+                       (l.plan_snapshot->>'active_version')::int,
+                       sr.edition, sr.level_code, sr.aql, sr.sample_n, sr.ac, sr.re,
+                       coalesce(slot_stats.active_slots, 0),
+                       coalesce(slot_stats.passed_slots, 0),
+                       coalesce(slot_stats.failed_slots, 0),
+                       coalesce(slot_stats.pending_slots, 0),
+                       coalesce(slot_stats.reinspect_slots, 0),
+                       coalesce(slot_stats.draft_slots, 0),
+                       coalesce(att_stats.total_attempts, 0),
+                       d.version, d.outcome, d.signed_at, signer.login,
+                       convert_from(d.manifest_bytes, 'UTF8')::jsonb
+                FROM agroscan.lots l
+                JOIN agroscan.orders o ON o.id = l.order_id
+                JOIN agroscan.inspection_profiles ip ON ip.id = l.profile_id
+                JOIN agroscan.products p ON p.id = ip.product_id
+                LEFT JOIN agroscan.sampling_rules sr ON sr.id = l.sampling_rule_id
+                LEFT JOIN LATERAL (
+                    SELECT count(*) AS active_slots,
+                           count(*) FILTER (WHERE i.state='reviewed' AND i.box_result='conforming') AS passed_slots,
+                           count(*) FILTER (WHERE i.state='reviewed' AND i.box_result='nonconforming') AS failed_slots,
+                           count(*) FILTER (WHERE i.state='submitted') AS pending_slots,
+                           count(*) FILTER (WHERE i.state='reinspect') AS reinspect_slots,
+                           count(*) FILTER (WHERE i.state='draft') AS draft_slots
+                    FROM agroscan.current_selections cs
+                    JOIN agroscan.boxes b ON b.id = cs.box_id
+                    LEFT JOIN LATERAL (
+                        SELECT state, box_result FROM agroscan.inspections
+                        WHERE selection_id = cs.id ORDER BY attempt_no DESC LIMIT 1
+                    ) i ON true
+                    WHERE b.lot_id = l.id
+                ) slot_stats ON true
+                LEFT JOIN LATERAL (
+                    SELECT count(*) AS total_attempts
+                    FROM agroscan.inspections i2
+                    JOIN agroscan.sample_selections s2 ON s2.id = i2.selection_id
+                    JOIN agroscan.boxes b2 ON b2.id = s2.box_id
+                    WHERE b2.lot_id = l.id
+                ) att_stats ON true
+                LEFT JOIN agroscan.latest_lot_decisions d ON d.lot_id = l.id
+                LEFT JOIN agroscan.users signer ON signer.id = d.reviewer_id
+                ORDER BY o.order_code, l.lot_code
+            """)
+            lot_rows: list[dict[str, object]] = []
+            scoped_lot_ids: list[int] = []
+            signed_attempt_ids_by_lot: dict[int, set[int]] = defaultdict(set)
+            for row in cur.fetchall():
+                (
+                    lot_id, order_code, lot_code, container_ref, p_code, p_name, p_cat,
+                    supplier, customer, declared_boxes, locked_at, plan_ver,
+                    sr_edition, sr_level, sr_aql, sr_n, sr_ac, sr_re,
+                    active_slots, passed_slots, failed_slots, pending_slots, reinspect_slots, draft_slots,
+                    total_attempts, dec_ver, dec_outcome, signed_at, signer_login, manifest,
+                ) = row
+                if target_prod and p_code != target_prod:
+                    continue
+                scoped_lot_ids.append(lot_id)
+                manifest_dict = manifest or {}
+                for slot_entry in manifest_dict.get("slots", []):
+                    if "attempt_id" in slot_entry:
+                        signed_attempt_ids_by_lot[lot_id].add(int(slot_entry["attempt_id"]))
+                unstarted = max(
+                    0,
+                    active_slots - passed_slots - failed_slots - pending_slots - reinspect_slots - draft_slots,
+                )
+                completion = round(((passed_slots + failed_slots) / active_slots) * 100.0, 1) if active_slots > 0 else 0.0
+                lot_rows.append({
+                    "lot_id": lot_id,
+                    "order_code": order_code,
+                    "lot_code": lot_code,
+                    "container_ref": container_ref or "—",
+                    "product_code": p_code,
+                    "product_name": p_name,
+                    "category": p_cat,
+                    "supplier": supplier or "—",
+                    "customer": customer or "—",
+                    "declared_boxes": int(declared_boxes),
+                    "plan_status": f"Locked (r{plan_ver})" if locked_at and plan_ver else "Unlocked",
+                    "plan_version": plan_ver,
+                    "sample_n": int(sr_n) if sr_n is not None else int(active_slots),
+                    "aql_spec": (
+                        f"{sr_edition} · {sr_level} · AQL {sr_aql} (Ac={sr_ac}/Re={sr_re})"
+                        if sr_edition else "—"
+                    ),
+                    "ac": sr_ac,
+                    "re": sr_re,
+                    "active_slots": int(active_slots),
+                    "passed_slots": int(passed_slots),
+                    "failed_slots": int(failed_slots),
+                    "pending_slots": int(pending_slots),
+                    "reinspect_slots": int(reinspect_slots),
+                    "draft_slots": int(draft_slots),
+                    "unstarted_slots": int(unstarted),
+                    "total_attempts": int(total_attempts),
+                    "completion_pct": completion,
+                    "sampling_rec": manifest_dict.get("recommendation") or "—",
+                    "decision_version": dec_ver,
+                    "signed_outcome": dec_outcome or "—",
+                    "override_reason": manifest_dict.get("override_reason") or "",
+                    "signer": signer_login or "—",
+                    "signed_at": _local(signed_at) if signed_at else None,
+                })
+
+            # 3. Boxes & Sample Selections (with current_selections & replacements)
+            selection_rows: list[dict[str, object]] = []
+            if scoped_lot_ids:
+                cur.execute(f"""
+                    WITH boxes AS ({_BOXES})
+                    SELECT o.order_code, l.lot_code, b.box_number, l.declared_boxes,
+                           b.box_code, b.scan_token::text,
+                           s.id, s.plan_version, s.slot_no,
+                           (cs.id IS NOT NULL) AS is_active,
+                           s.replaces_id, coalesce(s.reason, ''), s.selected_at
+                    FROM boxes b
+                    JOIN agroscan.lots l ON l.id = b.lot_id
+                    JOIN agroscan.orders o ON o.id = l.order_id
+                    LEFT JOIN agroscan.sample_selections s ON s.box_id = b.id
+                    LEFT JOIN agroscan.current_selections cs ON cs.id = s.id
+                    WHERE b.lot_id = ANY(%s)
+                    ORDER BY o.order_code, l.lot_code, b.box_number, s.plan_version NULLS LAST, s.id NULLS LAST
+                """, (scoped_lot_ids,))
+                for (
+                    order_code, lot_code, box_no, total_boxes, raw_box_code, scan_token,
+                    sel_id, plan_ver, slot_no, is_active, replaces_id, reason, selected_at,
+                ) in cur.fetchall():
+                    qr_label = BoxCode(order_code.upper(), int(box_no), int(total_boxes)).text
+                    selection_rows.append({
+                        "order_code": order_code,
+                        "lot_code": lot_code,
+                        "box_number": int(box_no),
+                        "box_code": raw_box_code,
+                        "qr_label": qr_label,
+                        "scan_token": scan_token,
+                        "selection_id": sel_id,
+                        "plan_version": f"r{plan_ver}" if plan_ver is not None else "—",
+                        "slot_no": str(slot_no) if slot_no is not None else "Not sampled",
+                        "is_active": "Yes" if is_active else ("Replaced/Prior" if sel_id is not None else "Spare"),
+                        "replaces_id": str(replaces_id) if replaces_id is not None else "—",
+                        "reason": reason or "—",
+                        "selected_at": _local(selected_at) if selected_at else None,
+                    })
+
+            # 4. Inspection Attempts + Batches + Observed Units + Box Rule Counts
+            attempt_rows: list[dict[str, object]] = []
+            scoped_inspection_ids: list[int] = []
+            if scoped_lot_ids:
+                cur.execute(f"""
+                    WITH boxes AS ({_BOXES})
+                    SELECT i.id, i.attempt_no, i.previous_id, b.lot_id, o.order_code, l.lot_code,
+                           s.slot_no, b.box_number, l.declared_boxes, upper(p.code), p.name,
+                           creator.login, i.station_code, i.state,
+                           coalesce((i.coverage->>'confirmed')::boolean, false),
+                           coalesce(batch_stats.batch_cnt, 0),
+                           coalesce(batch_stats.img_cnt, 0),
+                           coalesce(unit_stats.unit_cnt, 0),
+                           coalesce(rule_stats.rule_summary, '—'),
+                           coalesce(i.machine_box_result->>'outcome', 'draft'),
+                           coalesce(reviewer.login, '—'),
+                           coalesce(i.box_result, '—'),
+                           coalesce(i.review_note, ''),
+                           coalesce((i.checkpoint->>'started_at')::timestamptz,
+                                    batch_stats.first_img, i.submitted_at, s.selected_at),
+                           i.submitted_at, i.reviewed_at
+                    FROM agroscan.inspections i
+                    JOIN agroscan.sample_selections s ON s.id = i.selection_id
+                    JOIN boxes b ON b.id = s.box_id
+                    JOIN agroscan.lots l ON l.id = b.lot_id
+                    JOIN agroscan.orders o ON o.id = l.order_id
+                    JOIN agroscan.inspection_profiles ip ON ip.id = l.profile_id
+                    JOIN agroscan.products p ON p.id = ip.product_id
+                    JOIN agroscan.users creator ON creator.id = i.inspector_id
+                    LEFT JOIN agroscan.users reviewer ON reviewer.id = i.reviewer_id
+                    LEFT JOIN LATERAL (
+                        SELECT count(DISTINCT g.id) AS batch_cnt,
+                               count(im.id) AS img_cnt,
+                               min(im.received_at) AS first_img
+                        FROM agroscan.inspection_batches g
+                        LEFT JOIN agroscan.inspection_images im ON im.batch_id = g.id
+                        WHERE g.inspection_id = i.id
+                    ) batch_stats ON true
+                    LEFT JOIN LATERAL (
+                        SELECT count(*) AS unit_cnt
+                        FROM agroscan.inspection_batches g2
+                        JOIN agroscan.observed_products op ON op.batch_id = g2.id AND op.counted
+                        WHERE g2.inspection_id = i.id
+                    ) unit_stats ON true
+                    LEFT JOIN LATERAL (
+                        SELECT string_agg(
+                            code || ': ' || reviewed_affected || '/' || denominator, ', ' ORDER BY code
+                        ) AS rule_summary
+                        FROM agroscan.box_rule_counts WHERE inspection_id = i.id
+                    ) rule_stats ON true
+                    WHERE b.lot_id = ANY(%s)
+                    ORDER BY 24 DESC, i.attempt_no DESC, i.id DESC
+                """, (scoped_lot_ids,))
+                for (
+                    insp_id, attempt_no, prev_id, lot_id, order_code, lot_code,
+                    slot_no, box_no, total_boxes, p_code, p_name,
+                    inspector, station, state, confirmed, batch_cnt, img_cnt, unit_cnt,
+                    rule_summary, machine_outcome, reviewer_login, box_result, review_note,
+                    started_ts, submitted_ts, reviewed_ts,
+                ) in cur.fetchall():
+                    started_local = _local(started_ts)
+                    day = started_local.date()
+                    if start and day < start:
+                        continue
+                    if end and day > end:
+                        continue
+                    scoped_inspection_ids.append(insp_id)
+                    qr_label = BoxCode(order_code.upper(), int(box_no), int(total_boxes)).text
+                    final_out = (
+                        "Pass (conforming)" if box_result == "conforming"
+                        else "Fail (nonconforming)" if box_result == "nonconforming"
+                        else "Re-inspect" if state == "reinspect"
+                        else f"Pending ({machine_outcome})" if state == "submitted"
+                        else "Draft (in progress)"
+                    )
+                    attempt_rows.append({
+                        "inspection_id": f"INS-{insp_id}",
+                        "attempt_no": f"v{attempt_no}",
+                        "previous_id": f"INS-{prev_id}" if prev_id is not None else "—",
+                        "order_code": order_code,
+                        "lot_code": lot_code,
+                        "slot_no": int(slot_no),
+                        "box_qr": qr_label,
+                        "product_code": p_code,
+                        "product_name": p_name,
+                        "inspector": inspector,
+                        "station_code": station,
+                        "db_state": state,
+                        "whole_box_confirmed": "Yes" if confirmed else "No",
+                        "batch_count": int(batch_cnt),
+                        "image_count": int(img_cnt),
+                        "counted_units": int(unit_cnt),
+                        "rule_summary": rule_summary or "—",
+                        "machine_outcome": machine_outcome,
+                        "reviewer": reviewer_login,
+                        "box_result": box_result,
+                        "final_outcome": final_out,
+                        "in_signed_manifest": "Yes" if insp_id in signed_attempt_ids_by_lot.get(lot_id, set()) else "No",
+                        "started_at": started_local,
+                        "submitted_at": _local(submitted_ts) if submitted_ts else None,
+                        "reviewed_at": _local(reviewed_ts) if reviewed_ts else None,
+                        "review_note": review_note,
+                    })
+
+            # 5. Batches, Images & Observed Units
+            evidence_rows: list[dict[str, object]] = []
+            if scoped_inspection_ids:
+                cur.execute(f"""
+                    WITH boxes AS ({_BOXES})
+                    SELECT i.id, o.order_code, b.box_number, l.declared_boxes,
+                           g.batch_no, coalesce(g.coverage_note, ''),
+                           im.id, im.is_count_image, im.source_kind, im.usage_context,
+                           im.width_px, im.height_px,
+                           coalesce(im.captured_at, im.received_at),
+                           im.object_key, im.sha256,
+                           coalesce(u.total_units, 0),
+                           coalesce(u.green_cnt, 0), coalesce(u.yellow_cnt, 0), coalesce(u.red_cnt, 0)
+                    FROM agroscan.inspection_images im
+                    JOIN agroscan.inspection_batches g ON g.id = im.batch_id
+                    JOIN agroscan.inspections i ON i.id = g.inspection_id
+                    JOIN agroscan.sample_selections s ON s.id = i.selection_id
+                    JOIN boxes b ON b.id = s.box_id
+                    JOIN agroscan.lots l ON l.id = b.lot_id
+                    JOIN agroscan.orders o ON o.id = l.order_id
+                    LEFT JOIN LATERAL (
+                        SELECT count(*) FILTER (WHERE counted) AS total_units,
+                               count(*) FILTER (WHERE warning='green') AS green_cnt,
+                               count(*) FILTER (WHERE warning='yellow') AS yellow_cnt,
+                               count(*) FILTER (WHERE warning='red') AS red_cnt
+                        FROM agroscan.observed_products op WHERE op.count_image_id = im.id
+                    ) u ON true
+                    WHERE i.id = ANY(%s)
+                    ORDER BY i.id DESC, g.batch_no, im.is_count_image DESC, im.id
+                """, (scoped_inspection_ids,))
+                for (
+                    insp_id, order_code, box_no, total_boxes, batch_no, cov_note,
+                    img_id, is_count, src_kind, usage_ctx, w_px, h_px, ts, obj_key, sha,
+                    u_tot, g_cnt, y_cnt, r_cnt,
+                ) in cur.fetchall():
+                    qr_label = BoxCode(order_code.upper(), int(box_no), int(total_boxes)).text
+                    evidence_rows.append({
+                        "inspection_id": f"INS-{insp_id}",
+                        "box_qr": qr_label,
+                        "batch_no": int(batch_no),
+                        "coverage_note": cov_note or "—",
+                        "image_id": int(img_id),
+                        "is_count_image": "Yes" if is_count else "No",
+                        "source_kind": src_kind,
+                        "usage_context": usage_ctx,
+                        "dimensions": f"{w_px}x{h_px}",
+                        "counted_units": int(u_tot),
+                        "warnings": f"G:{g_cnt} / Y:{y_cnt} / R:{r_cnt}" if is_count else "Supporting view",
+                        "captured_at": _local(ts) if ts else None,
+                        "object_key": obj_key,
+                        "sha256": sha,
+                    })
+
+            # 6. Products, Profiles & Quality Rules
+            cur.execute("""
+                SELECT upper(p.code), p.name, p.category, ip.version, ip.reference, ip.approved,
+                       coalesce(qr.code, '—'), coalesce(qr.rule_type, '—'),
+                       coalesce(qr.operator, '—'), qr.limit_ratio, coalesce(qr.source_clause, '—')
+                FROM agroscan.products p
+                LEFT JOIN agroscan.inspection_profiles ip ON ip.product_id = p.id AND ip.retired_at IS NULL
+                LEFT JOIN agroscan.quality_rules qr ON qr.profile_id = ip.id
+                ORDER BY upper(p.code), ip.version DESC, qr.id
+            """)
+            catalog_rule_rows = [
+                {
+                    "product_code": p_code,
+                    "product_name": p_name,
+                    "category": p_cat,
+                    "profile_version": f"v{prof_ver}" if prof_ver is not None else "—",
+                    "reference": ref or "—",
+                    "approved": "Yes" if approved else "No",
+                    "rule_code": r_code,
+                    "rule_type": r_type,
+                    "operator": op,
+                    "limit_ratio": f"{float(lim) * 100:.1f}%" if lim is not None else ("0.0% (Exclusion)" if r_type == "exclusion" else "—"),
+                    "source_clause": clause,
+                }
+                for p_code, p_name, p_cat, prof_ver, ref, approved, r_code, r_type, op, lim, clause in cur.fetchall()
+                if not target_prod or p_code == target_prod
+            ]
+
+            # 7. Sampling Rules (AQL)
+            cur.execute("""
+                SELECT id, edition, level_code, aql, n_min, n_max, sample_n, ac, re,
+                       coalesce(verification->>'status', '—'), coalesce(verification->>'scope', 'operational')
+                FROM agroscan.sampling_rules ORDER BY id
+            """)
+            sampling_rule_rows = [
+                {
+                    "id": int(r_id),
+                    "edition": edition,
+                    "level_code": lvl,
+                    "aql": float(aql),
+                    "n_min": int(n_min),
+                    "n_max": int(n_max),
+                    "sample_n": int(s_n),
+                    "ac": int(ac),
+                    "re": int(re),
+                    "status": f"{ver_status} ({scope})",
+                }
+                for r_id, edition, lvl, aql, n_min, n_max, s_n, ac, re, ver_status, scope in cur.fetchall()
+            ]
+
+            # 8. Signed Lot Decisions
+            decision_rows: list[dict[str, object]] = []
+            if scoped_lot_ids:
+                cur.execute("""
+                    SELECT d.id, o.order_code, l.lot_code, d.version, u.login,
+                           d.outcome, d.reason, d.signed_at,
+                           encode(sha256(d.manifest_bytes), 'hex'),
+                           convert_from(d.manifest_bytes, 'UTF8')::jsonb
+                    FROM agroscan.lot_decisions d
+                    JOIN agroscan.lots l ON l.id = d.lot_id
+                    JOIN agroscan.orders o ON o.id = l.order_id
+                    JOIN agroscan.users u ON u.id = d.reviewer_id
+                    WHERE d.lot_id = ANY(%s)
+                    ORDER BY d.signed_at DESC, d.id DESC
+                """, (scoped_lot_ids,))
+                for d_id, o_code, l_code, d_ver, signer_login, out_val, reason_txt, s_at, m_sha, m_json in cur.fetchall():
+                    m_dict = m_json or {}
+                    decision_rows.append({
+                        "decision_id": int(d_id),
+                        "order_code": o_code,
+                        "lot_code": l_code,
+                        "version": f"v{d_ver}",
+                        "signer": signer_login,
+                        "defective_d": m_dict.get("d", 0),
+                        "ac_re": f"Ac={m_dict.get('Ac', 0)} / Re={m_dict.get('Re', 1)}",
+                        "recommendation": m_dict.get("recommendation", "—"),
+                        "outcome": out_val,
+                        "override_reason": m_dict.get("override_reason") or reason_txt,
+                        "signed_at": _local(s_at),
+                        "manifest_sha256": m_sha,
+                    })
+
+            # 9. Users & Recent Audit Logs
+            cur.execute("""
+                SELECT login, role, can_review, active FROM agroscan.users ORDER BY id
+            """)
+            user_rows = [
+                {
+                    "login": login,
+                    "effective_role": "Reviewer" if can_rev else role.title(),
+                    "db_role": role,
+                    "can_review": "Yes" if can_rev else "No",
+                    "active": "Active" if active else "Disabled",
+                }
+                for login, role, can_rev, active in cur.fetchall()
+            ]
+
+            cur.execute("""
+                SELECT a.id, a.occurred_at, coalesce(u.login, 'system'),
+                       CASE WHEN u.can_review THEN 'Reviewer' ELSE initcap(coalesce(u.role, 'system')) END,
+                       a.action, a.target_type, a.target_key
+                FROM agroscan.audit_logs a
+                LEFT JOIN agroscan.users u ON u.id = a.actor_id
+                ORDER BY a.occurred_at DESC, a.id DESC
+                LIMIT 100
+            """)
+            audit_rows = [
+                {
+                    "id": int(a_id),
+                    "occurred_at": _local(occ_at),
+                    "actor": actor_login,
+                    "role": actor_role,
+                    "action": action,
+                    "target_type": t_type,
+                    "target_key": t_key,
+                }
+                for a_id, occ_at, actor_login, actor_role, action, t_type, t_key in cur.fetchall()
+            ]
+
+        return DatabaseReportSnapshot(
+            backend_mode=f"PostgreSQL v1.2 ({self._config.dbname})",
+            schema_name="agroscan",
+            table_counts=table_counts,
+            lot_rows=lot_rows,
+            selection_rows=selection_rows,
+            attempt_rows=attempt_rows,
+            evidence_rows=evidence_rows,
+            catalog_rule_rows=catalog_rule_rows,
+            sampling_rule_rows=sampling_rule_rows,
+            decision_rows=decision_rows,
+            user_rows=user_rows,
+            audit_rows=audit_rows,
+        )
 
     def daily_outcomes(
         self, start: date, end: date, product_code: Optional[str] = None

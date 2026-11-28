@@ -3,8 +3,8 @@
 from typing import Optional
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QImage, QMouseEvent, QPixmap
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
+from PySide6.QtGui import QImage, QMouseEvent, QPixmap, QWheelEvent
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from agroscan.models.inspection_models import EvidenceImage
 from agroscan.services.evidence_service import load_evidence_qimage
@@ -19,6 +19,16 @@ class _ThumbLabel(QLabel):
         super().mouseReleaseEvent(event)
 
 
+class _StripScrollArea(QScrollArea):
+    """Horizontal-only thumbnail scroll area that passes vertical mouse wheel events up."""
+
+    def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802 — Qt override
+        if event.angleDelta().y() != 0 and event.angleDelta().x() == 0:
+            event.ignore()
+            return
+        super().wheelEvent(event)
+
+
 class EvidenceStrip(QWidget):
     """Hiển thị ảnh tĩnh đã chụp; bấm vào ảnh để xem phóng to (T2.4)."""
 
@@ -28,13 +38,32 @@ class EvidenceStrip(QWidget):
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
+        self.setMinimumWidth(0)
         self._items: list[EvidenceImage] = []
         self._images: list[Optional[QImage]] = []
         self._thumbs: list[QLabel] = []
-        self._layout = QHBoxLayout(self)
-        self._layout.setContentsMargins(0, 0, 0, 0)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        self._scroll = _StripScrollArea()
+        self._scroll.setObjectName("PageScrollArea")
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._scroll.setMinimumHeight(self._THUMB_H + 16)
+        self._scroll.setMaximumHeight(self._THUMB_H + 22)
+
+        holder = QWidget()
+        holder.setObjectName("ScrollContent")
+        self._layout = QHBoxLayout(holder)
+        self._layout.setContentsMargins(0, 2, 0, 4)
         self._layout.setSpacing(12)
         self._layout.addStretch()
+        self._scroll.setWidget(holder)
+        outer.addWidget(self._scroll)
         self.clear()
 
     def clear(self) -> None:

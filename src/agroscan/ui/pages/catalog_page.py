@@ -86,8 +86,8 @@ class CatalogPage(QWidget):
 
     def _init_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(40, 32, 40, 28)
-        root.setSpacing(20)
+        root.setContentsMargins(28, 24, 28, 24)
+        root.setSpacing(16)
         root.addWidget(PageHeader(
             "Catalog & Criteria",
             "Goods categories, products, their dedicated YOLO model and the defect "
@@ -99,26 +99,33 @@ class CatalogPage(QWidget):
         splitter.setChildrenCollapsible(False)
         splitter.addWidget(self._build_list_panel())
         splitter.addWidget(self._build_editor_panel())
-        splitter.setSizes([520, 820])
+        splitter.setSizes([420, 740])
         root.addWidget(splitter, 1)
 
     def _build_list_panel(self) -> QWidget:
         panel = QWidget()
+        panel.setMinimumWidth(250)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
 
         filter_row = QHBoxLayout()
         filter_label = QLabel("Goods Category")
-        filter_label.setObjectName("FormLabel")
+        filter_label.setObjectName("InlineFormLabel")
         self.category_filter = QComboBox()
         self.category_filter.setObjectName("FormCombo")
+        self.category_filter.setMinimumWidth(0)
+        self.category_filter.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.category_filter.setMinimumContentsLength(8)
         filter_row.addWidget(filter_label)
         filter_row.addWidget(self.category_filter, 1)
         layout.addLayout(filter_row)
 
         self.search_field = QLineEdit()
         self.search_field.setObjectName("FormField")
+        self.search_field.setMinimumWidth(0)
         self.search_field.setPlaceholderText("Search by code, product name, or YOLO model…")
         self.search_field.setClearButtonEnabled(True)
         layout.addWidget(self.search_field)
@@ -147,14 +154,17 @@ class CatalogPage(QWidget):
         scroll = QScrollArea()
         scroll.setObjectName("PageScrollArea")
         scroll.setWidgetResizable(True)
+        scroll.setMinimumWidth(340)
         content = QWidget()
         content.setObjectName("ScrollContent")
+        content.setMinimumWidth(0)
         layout = QVBoxLayout(content)
         layout.setContentsMargins(4, 0, 12, 0)
         layout.setSpacing(18)
 
         self.editor_title = QLabel("")
         self.editor_title.setObjectName("PageTitleSmall")
+        self.editor_title.setWordWrap(True)
         layout.addWidget(self.editor_title)
         self.usage_label = QLabel("")
         self.usage_label.setObjectName("WarningNote")
@@ -170,6 +180,11 @@ class CatalogPage(QWidget):
         self.name_field = self._line("e.g.  Banana")
         self.category_field = QComboBox()
         self.category_field.setObjectName("FormCombo")
+        self.category_field.setMinimumWidth(0)
+        self.category_field.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.category_field.setMinimumContentsLength(8)
         self.category_field.setEditable(True)
         self.category_field.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.category_field.lineEdit().setPlaceholderText("Choose or type a new category")
@@ -263,6 +278,7 @@ class CatalogPage(QWidget):
         actions = QHBoxLayout()
         self.status_label = QLabel("")
         self.status_label.setObjectName("HintLabel")
+        self.status_label.setWordWrap(True)
         actions.addWidget(self.status_label, 1)
         self.btn_revert = QPushButton("Revert")
         self.btn_revert.setObjectName("SecondaryButton")
@@ -270,7 +286,7 @@ class CatalogPage(QWidget):
         self.btn_save.setObjectName("PrimaryButton")
         for btn in (self.btn_revert, self.btn_save):
             btn.setFixedHeight(44)
-            btn.setMinimumWidth(140)
+            btn.setMinimumWidth(115)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             actions.addWidget(btn)
         layout.addLayout(actions)
@@ -283,6 +299,7 @@ class CatalogPage(QWidget):
     def _line(placeholder: str) -> QLineEdit:
         field = QLineEdit()
         field.setObjectName("FormField")
+        field.setMinimumWidth(0)
         field.setPlaceholderText(placeholder)
         return field
 

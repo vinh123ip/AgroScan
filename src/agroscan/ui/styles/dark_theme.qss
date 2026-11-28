@@ -236,6 +236,12 @@ QMainWindow {
     min-width: 148px;
 }
 
+#InlineFormLabel {
+    font-size: 14px;
+    font-weight: 500;
+    color: #CBD5E1;
+}
+
 /* Text input fields */
 #FormField,
 #ReadOnlyField,

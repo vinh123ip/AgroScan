@@ -130,13 +130,13 @@ class DataImportPage(ScrollPage):
             )
         )
         btn_row = QHBoxLayout()
-        btn_row.setSpacing(12)
+        btn_row.setSpacing(10)
 
-        self.btn_template_csv = QPushButton("⬇  Save CSV Template")
+        self.btn_template_csv = QPushButton("⬇  CSV Template")
         self.btn_template_csv.setObjectName("SecondaryButton")
-        self.btn_template_xlsx = QPushButton("⬇  Save Excel Template")
+        self.btn_template_xlsx = QPushButton("⬇  Excel Template")
         self.btn_template_xlsx.setObjectName("SecondaryButton")
-        self.btn_load_file = QPushButton("📂  Load CSV / Excel File…")
+        self.btn_load_file = QPushButton("📂  Load CSV / Excel…")
         self.btn_load_file.setObjectName("SecondaryButton")
         self.btn_commit = QPushButton("✔  Import Valid Orders to DB")
         self.btn_commit.setObjectName("PrimaryButton")
@@ -148,19 +148,24 @@ class DataImportPage(ScrollPage):
             self.btn_load_file,
             self.btn_commit,
         ):
-            btn.setFixedHeight(42)
+            btn.setFixedHeight(40)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
         btn_row.addWidget(self.btn_template_csv)
         btn_row.addWidget(self.btn_template_xlsx)
         btn_row.addWidget(self.btn_load_file)
         btn_row.addStretch()
-        btn_row.addWidget(self.btn_commit)
         action_card.body.addLayout(btn_row)
 
+        commit_row = QHBoxLayout()
+        commit_row.setSpacing(10)
         self.status_label = QLabel("No file loaded yet.")
         self.status_label.setObjectName("HintLabel")
-        action_card.body.addWidget(self.status_label)
+        self.status_label.setWordWrap(True)
+        self.status_label.setMinimumWidth(0)
+        commit_row.addWidget(self.status_label, 1)
+        commit_row.addWidget(self.btn_commit)
+        action_card.body.addLayout(commit_row)
         self.body.addWidget(action_card)
 
         # Preview table

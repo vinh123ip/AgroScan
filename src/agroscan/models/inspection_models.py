@@ -350,7 +350,7 @@ class InspectionRecord:
 
 @dataclass
 class OrderSummary:
-    """Tổng hợp cấp đơn hàng từ kết quả từng hộp (D-022, 3.4.5.2)."""
+    """Tổng hợp cấp đơn hàng / lô theo mẫu từ kết quả từng hộp (D-022, 3.4.5.2)."""
 
     order:      Order
     passed:     int = 0
@@ -360,6 +360,7 @@ class OrderSummary:
     reinspect:  int = 0   # Số hộp được yêu cầu kiểm tra lại (tách riêng cho Dashboard)
 
     required_boxes: Optional[int] = None
+    in_progress:    int = 0
 
     @property
     def sample_size(self) -> int:
@@ -373,8 +374,42 @@ class OrderSummary:
 
     @property
     def text(self) -> str:
-        """Ví dụ: "8/10 boxes passed, 1 pending, 1 failed"."""
+        """Human-readable summary reflecting AQL sample slots when configured (DB v1.2)."""
+        if self.required_boxes is not None:
+            if self.required_boxes == 0:
+                return f"Plan unlocked ({self.order.total_boxes} declared boxes)"
+            parts = [
+                f"{self.passed}/{self.sample_size} sample slots passed",
+                f"{max(0, self.pending - self.reinspect)} pending",
+                f"{self.failed} failed",
+            ]
+            if self.reinspect:
+                parts.append(f"{self.reinspect} re-inspect")
+            if self.in_progress:
+                parts.append(f"{self.in_progress} draft")
+            if self.order.lot_outcome:
+                suffix = " (exception)" if self.order.override_reason else ""
+                parts.append(f"Lot: {self.order.lot_outcome}{suffix}")
+            return ", ".join(parts)
         return (
             f"{self.passed}/{self.order.total_boxes} boxes passed, "
             f"{self.pending} pending, {self.failed} failed"
         )
+
+
+@dataclass
+class DatabaseReportSnapshot:
+    """Structured Database Design v1.2 snapshot for Reports UI, PDF, and Excel exports."""
+
+    backend_mode: str = "PostgreSQL v1.2"
+    schema_name: str = "agroscan"
+    table_counts: list[tuple[str, str, int, str]] = field(default_factory=list)
+    lot_rows: list[dict[str, object]] = field(default_factory=list)
+    selection_rows: list[dict[str, object]] = field(default_factory=list)
+    attempt_rows: list[dict[str, object]] = field(default_factory=list)
+    evidence_rows: list[dict[str, object]] = field(default_factory=list)
+    catalog_rule_rows: list[dict[str, object]] = field(default_factory=list)
+    sampling_rule_rows: list[dict[str, object]] = field(default_factory=list)
+    decision_rows: list[dict[str, object]] = field(default_factory=list)
+    user_rows: list[dict[str, object]] = field(default_factory=list)
+    audit_rows: list[dict[str, object]] = field(default_factory=list)

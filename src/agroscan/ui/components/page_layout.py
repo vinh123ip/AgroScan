@@ -21,20 +21,34 @@ class ScrollPage(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setObjectName("PageScrollArea")
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.scroll.setObjectName("PageScrollArea")
 
-        content = QWidget()
-        content.setObjectName("ScrollContent")
-        self.body = QVBoxLayout(content)
-        self.body.setContentsMargins(48, 40, 48, 48)
-        self.body.setSpacing(24)
+        self.scroll_content = QWidget()
+        self.scroll_content.setObjectName("ScrollContent")
+        self.scroll_content.setMinimumWidth(0)
+        self.body = QVBoxLayout(self.scroll_content)
+        self.body.setContentsMargins(36, 30, 36, 36)
+        self.body.setSpacing(20)
 
-        scroll.setWidget(content)
-        root.addWidget(scroll)
+        self.scroll.setWidget(self.scroll_content)
+        root.addWidget(self.scroll)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 — Qt override
+        super().resizeEvent(event)
+        vw = self.scroll.viewport().width()
+        if vw < 900:
+            self.body.setContentsMargins(20, 22, 20, 28)
+            self.body.setSpacing(16)
+        else:
+            self.body.setContentsMargins(36, 30, 36, 36)
+            self.body.setSpacing(20)
 
 
 class PageHeader(QWidget):
@@ -48,6 +62,7 @@ class PageHeader(QWidget):
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
+        self.setMinimumWidth(0)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
@@ -56,6 +71,7 @@ class PageHeader(QWidget):
         title_row.setSpacing(16)
         title_label = QLabel(title)
         title_label.setObjectName("PageTitle")
+        title_label.setWordWrap(True)
         title_row.addWidget(title_label)
         if is_mock:
             badge = QLabel("MOCK ")
@@ -78,12 +94,14 @@ class SectionCard(QFrame):
     def __init__(self, title: str = "", parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setObjectName("FormCard")
+        self.setMinimumWidth(0)
         self.body = QVBoxLayout(self)
-        self.body.setContentsMargins(28, 24, 28, 24)
-        self.body.setSpacing(16)
+        self.body.setContentsMargins(24, 20, 24, 20)
+        self.body.setSpacing(14)
         if title:
             title_label = QLabel(title.upper())
             title_label.setObjectName("FormSectionTitle")
+            title_label.setWordWrap(True)
             self.body.addWidget(title_label)
 
 
@@ -92,11 +110,14 @@ class KeyValueGrid(QWidget):
 
     def __init__(self, columns: int = 2, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self._columns = columns
+        self.setMinimumWidth(0)
+        self._columns = max(1, columns)
         self._grid = QGridLayout(self)
         self._grid.setContentsMargins(0, 0, 0, 0)
-        self._grid.setHorizontalSpacing(32)
+        self._grid.setHorizontalSpacing(24)
         self._grid.setVerticalSpacing(14)
+        for col in range(self._columns):
+            self._grid.setColumnStretch(col, 1)
 
     def set_items(self, items: list[tuple[str, str]]) -> None:
         while self._grid.count():
@@ -104,14 +125,18 @@ class KeyValueGrid(QWidget):
             if widget:
                 widget.hide()  # Prevent ghost overlap before deletion
                 widget.deleteLater()
+        for col in range(self._columns):
+            self._grid.setColumnStretch(col, 1)
         for i, (key, value) in enumerate(items):
             row, col = divmod(i, self._columns)
             cell = QWidget()
+            cell.setMinimumWidth(0)
             cell_layout = QVBoxLayout(cell)
             cell_layout.setContentsMargins(0, 0, 0, 0)
             cell_layout.setSpacing(4)
             key_label = QLabel(key.upper())
             key_label.setObjectName("KeyLabel")
+            key_label.setWordWrap(True)
             value_label = QLabel(value or "—")
             value_label.setObjectName("ValueLabel")
             value_label.setWordWrap(True)

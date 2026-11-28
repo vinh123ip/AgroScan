@@ -37,6 +37,7 @@ class AssessmentResultPage(ScrollPage):
         next_card = SectionCard("Next Box")
         self.next_scan_field = QLineEdit()
         self.next_scan_field.setObjectName("FormField")
+        self.next_scan_field.setMinimumWidth(0)
         self.next_scan_field.setPlaceholderText(
             "Scan next box — this box is submitted for review automatically"
         )
@@ -58,7 +59,7 @@ class AssessmentResultPage(ScrollPage):
         actions.addWidget(self.btn_submit)
         for btn in (self.btn_back, self.btn_submit):
             btn.setFixedHeight(44)
-            btn.setMinimumWidth(220)
+            btn.setMinimumWidth(160)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.body.addLayout(actions)
         self.body.addStretch()

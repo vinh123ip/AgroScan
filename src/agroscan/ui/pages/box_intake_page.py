@@ -115,10 +115,14 @@ class BoxIntakePage(ScrollPage):
         # Active session banner (step 12: unfinished session remains tracked)
         self.resume_banner = QFrame()
         self.resume_banner.setObjectName("InfoBanner")
+        self.resume_banner.setMinimumWidth(0)
         banner_layout = QHBoxLayout(self.resume_banner)
         banner_layout.setContentsMargins(20, 14, 20, 14)
+        banner_layout.setSpacing(12)
         self.resume_label = QLabel("")
         self.resume_label.setObjectName("InfoBannerText")
+        self.resume_label.setWordWrap(True)
+        self.resume_label.setMinimumWidth(0)
         self.btn_resume = QPushButton("Resume Inspection  →")
         self.btn_resume.setObjectName("PrimaryButton")
         self.btn_resume.setFixedHeight(38)
@@ -131,9 +135,10 @@ class BoxIntakePage(ScrollPage):
         # 1. QR / Barcode scanner input
         scan_card = SectionCard("Scan Box QR / Barcode")
         scan_row = QHBoxLayout()
-        scan_row.setSpacing(12)
+        scan_row.setSpacing(10)
         self.scan_field = QLineEdit()
         self.scan_field.setObjectName("ScanField")
+        self.scan_field.setMinimumWidth(0)
         self.scan_field.setPlaceholderText(
             "Scan QR code or type  AGS:DH00123-03/10  then press Enter"
         )
@@ -141,7 +146,7 @@ class BoxIntakePage(ScrollPage):
         self.btn_scan = QPushButton("Verify Code")
         self.btn_scan.setObjectName("PrimaryButton")
         self.btn_scan.setFixedHeight(44)
-        self.btn_scan.setMinimumWidth(130)
+        self.btn_scan.setMinimumWidth(110)
         self.btn_scan.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_qr_preview = QPushButton("QR Labels && Test…")
         self.btn_qr_preview.setObjectName("SecondaryButton")
@@ -161,9 +166,10 @@ class BoxIntakePage(ScrollPage):
         lookup_card = SectionCard("Or Find Manually by Order Code")
 
         code_search_row = QHBoxLayout()
-        code_search_row.setSpacing(12)
+        code_search_row.setSpacing(10)
         self.order_code_field = QLineEdit()
         self.order_code_field.setObjectName("FormField")
+        self.order_code_field.setMinimumWidth(0)
         self.order_code_field.setPlaceholderText(
             "Enter Order Code (e.g.  DH00123) and press Enter…"
         )
@@ -171,24 +177,29 @@ class BoxIntakePage(ScrollPage):
         self.btn_find_order = QPushButton("Find Order")
         self.btn_find_order.setObjectName("SecondaryButton")
         self.btn_find_order.setFixedHeight(42)
-        self.btn_find_order.setMinimumWidth(130)
+        self.btn_find_order.setMinimumWidth(110)
         self.btn_find_order.setCursor(Qt.CursorShape.PointingHandCursor)
         code_search_row.addWidget(self.order_code_field, 1)
         code_search_row.addWidget(self.btn_find_order)
         lookup_card.body.addLayout(code_search_row)
 
         lookup_row = QHBoxLayout()
-        lookup_row.setSpacing(12)
+        lookup_row.setSpacing(10)
         self.order_combo = QComboBox()
         self.order_combo.setObjectName("FormCombo")
+        self.order_combo.setMinimumWidth(0)
+        self.order_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.order_combo.setMinimumContentsLength(12)
         self.box_spin = QSpinBox()
         self.box_spin.setObjectName("FormSpin")
         self.box_spin.setPrefix("Box  ")
-        self.box_spin.setMinimumWidth(150)
+        self.box_spin.setMinimumWidth(115)
         self.btn_lookup = QPushButton("Load Box")
         self.btn_lookup.setObjectName("SecondaryButton")
         self.btn_lookup.setFixedHeight(42)
-        self.btn_lookup.setMinimumWidth(130)
+        self.btn_lookup.setMinimumWidth(110)
         self.btn_lookup.setCursor(Qt.CursorShape.PointingHandCursor)
         lookup_row.addWidget(self.order_combo, 1)
         lookup_row.addWidget(self.box_spin)
@@ -251,7 +262,7 @@ class BoxIntakePage(ScrollPage):
         self.btn_clear.setObjectName("SecondaryButton")
         self.btn_start = QPushButton("Start Inspection  →")
         self.btn_start.setObjectName("PrimaryButton")
-        for btn, width in ((self.btn_clear, 120), (self.btn_start, 210)):
+        for btn, width in ((self.btn_clear, 100), (self.btn_start, 180)):
             btn.setFixedHeight(44)
             btn.setMinimumWidth(width)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -493,13 +504,14 @@ class BoxIntakePage(ScrollPage):
         )
 
     def _order_progress_text(self, order_code: str) -> str:
-        for summary in self._repo.order_summaries():
+        summaries = (
+            self._repo.sample_progress()
+            if hasattr(self._repo, "sample_progress")
+            else self._repo.order_summaries()
+        )
+        for summary in summaries:
             if summary.order.order_code == order_code:
-                return (
-                    f"{summary.passed}/{summary.order.total_boxes} passed, "
-                    f"{summary.pending} pending, {summary.failed} failed, "
-                    f"{summary.remaining} remaining"
-                )
+                return summary.text
         return "0 inspected"
 
     @staticmethod

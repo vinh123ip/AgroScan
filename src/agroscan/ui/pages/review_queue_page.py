@@ -46,8 +46,8 @@ class ReviewQueuePage(QWidget):
 
     def _init_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(40, 32, 40, 28)
-        root.setSpacing(20)
+        root.setContentsMargins(28, 24, 28, 24)
+        root.setSpacing(16)
         self.header = PageHeader(tr("review.title"), tr("review.subtitle"), is_mock=False)
         root.addWidget(self.header)
 
@@ -57,6 +57,7 @@ class ReviewQueuePage(QWidget):
 
         # Queue list
         list_panel = QWidget()
+        list_panel.setMinimumWidth(240)
         list_layout = QVBoxLayout(list_panel)
         list_layout.setContentsMargins(0, 0, 0, 0)
         self.count_label = QLabel("")
@@ -70,6 +71,7 @@ class ReviewQueuePage(QWidget):
         detail_scroll = QScrollArea()
         detail_scroll.setObjectName("PageScrollArea")
         detail_scroll.setWidgetResizable(True)
+        detail_scroll.setMinimumWidth(340)
         detail_content = QWidget()
         detail_content.setObjectName("ScrollContent")
         detail_layout = QVBoxLayout(detail_content)

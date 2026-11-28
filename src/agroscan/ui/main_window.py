@@ -130,7 +130,7 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle(f"AgroScan — {user.display_name} ({user.role.value})")
         self.resize(1440, 900)
-        self.setMinimumSize(1100, 700)
+        self.setMinimumSize(960, 640)
 
         self._pages: dict[PageKey, QWidget] = {}
         self._nav_items: dict[PageKey, QListWidgetItem] = {}
@@ -138,6 +138,8 @@ class MainWindow(QMainWindow):
         self._pending_key: Optional[PageKey] = None
         self._is_loading = False
         self._assessment_record: Optional[InspectionRecord] = None
+        self._fade_target: Optional[QWidget] = None
+        self._page_transition_anim: Optional[QPropertyAnimation] = None
 
         self._notice_timer = QTimer(self)
         self._notice_timer.setSingleShot(True)
@@ -210,7 +212,7 @@ class MainWindow(QMainWindow):
     def _build_sidebar(self) -> QFrame:
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(260)
+        sidebar.setFixedWidth(248)
 
         layout = QVBoxLayout(sidebar)
         layout.setContentsMargins(24, 32, 24, 24)
@@ -273,11 +275,12 @@ class MainWindow(QMainWindow):
         header.setFixedHeight(72)
 
         layout = QHBoxLayout(header)
-        layout.setContentsMargins(32, 0, 32, 0)
-        layout.setSpacing(12)
+        layout.setContentsMargins(24, 0, 24, 0)
+        layout.setSpacing(10)
 
         self.breadcrumb = QLabel("AgroScan")
         self.breadcrumb.setObjectName("Breadcrumb")
+        self.breadcrumb.setMinimumWidth(80)
         layout.addWidget(self.breadcrumb)
         layout.addStretch()
 
@@ -314,7 +317,10 @@ class MainWindow(QMainWindow):
         self.btn_logout.setFixedHeight(36)
         self.btn_logout.setCursor(Qt.CursorShape.PointingHandCursor)
 
-        self.language_button = QPushButton("EN / VI")
+        self.language_button = QPushButton("EN  |  VI")
+        self.language_button.setObjectName("LangToggleButton")
+        self.language_button.setFixedHeight(34)
+        self.language_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.language_button.clicked.connect(self._toggle_language)
         for widget in (self.language_button, self.session_badge, self.user_label, self.role_badge, self.btn_logout):
             layout.addWidget(widget, alignment=Qt.AlignmentFlag.AlignVCenter)
@@ -329,6 +335,9 @@ class MainWindow(QMainWindow):
         self.brand_subtitle.setText(tr("header.brand_subtitle"))
         self.session_badge.setText(tr("header.session_active"))
         self.btn_logout.setText(tr("header.logout"))
+        self.language_button.setText(
+            "VI  |  EN" if language_manager().language == "vi" else "EN  |  VI"
+        )
         self.language_button.setToolTip(tr("header.language_tooltip"))
         self._populate_sidebar()
         if self._current_key is not None:
@@ -628,18 +637,41 @@ class MainWindow(QMainWindow):
             self.navigation.clearSelection()
         self.navigation.blockSignals(False)
 
+    def _clear_fade_effect(self) -> None:
+        if self._page_transition_anim is not None:
+            try:
+                self._page_transition_anim.stop()
+            except RuntimeError:
+                pass
+            self._page_transition_anim = None
+        if self._fade_target is not None:
+            try:
+                self._fade_target.setGraphicsEffect(None)
+                self._fade_target.update()
+            except RuntimeError:
+                pass
+            self._fade_target = None
+
     def _fade_to(self, target: QWidget) -> None:
+        self._clear_fade_effect()
         self.page_stack.setCurrentWidget(target)
         effect = QGraphicsOpacityEffect(target)
         target.setGraphicsEffect(effect)
+        self._fade_target = target
         anim = QPropertyAnimation(effect, b"opacity", self)
-        anim.setDuration(240)
-        anim.setStartValue(0.15)
+        anim.setDuration(200)
+        anim.setStartValue(0.2)
         anim.setEndValue(1.0)
         anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        anim.finished.connect(lambda: target.setGraphicsEffect(None))
-        anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
+        anim.finished.connect(self._clear_fade_effect)
         self._page_transition_anim = anim
+        anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 — Qt override
+        # Prevent QGraphicsOpacityEffect offscreen buffer clipping during interactive window stretch
+        if self._fade_target is not None:
+            self._clear_fade_effect()
+        super().resizeEvent(event)
 
     def _show_notice(self, text: str) -> None:
         self.notice_label.setText(text)
@@ -683,6 +715,7 @@ class MainWindow(QMainWindow):
 
     def shutdown(self) -> None:
         """Release camera, loading animation, and active timers prior to teardown."""
+        self._clear_fade_effect()
         self.loading_screen.stop()
         self._notice_timer.stop()
         self._session_timer.stop()

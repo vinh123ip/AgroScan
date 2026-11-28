@@ -154,6 +154,10 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "history.reset": {"en": "Reset", "vi": "Đặt lại"},
     "history.export_cert": {"en": "📄  Export Certificate PDF", "vi": "📄  Xuất biên bản PDF"},
     "history.count_found": {"en": "{n} SESSIONS FOUND ({boxes} BOXES)", "vi": "TÌM THẤY {n} PHIÊN ({boxes} HỘP)"},
+    "history.scroll_hint": {
+        "en": "Select a session row below and scroll down with the mouse wheel to inspect full details.",
+        "vi": "Chọn một dòng phiên bên dưới và lăn chuột xuống để xem toàn bộ chi tiết hồ sơ.",
+    },
     "history.empty": {"en": "Select an inspection session from the table to view full details.", "vi": "Chọn một phiên kiểm định trong bảng để xem chi tiết."},
     "history.col.ver": {"en": "Ver", "vi": "Phiên bản"},
     "history.col.session": {"en": "Session ID", "vi": "Mã phiên"},
