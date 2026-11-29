@@ -638,6 +638,7 @@ class MainWindow(QMainWindow):
 
         intake.session_requested.connect(self._on_session_requested)
         intake.resume_requested.connect(lambda: self.navigate_to(PageKey.LIVE_INSPECTION))
+        intake.history_requested.connect(self._on_box_history_requested)
 
         live.inspection_finished.connect(self._on_inspection_finished)
         live.next_box_scanned.connect(lambda text: self._on_next_box(text, live.show_error))
@@ -652,7 +653,16 @@ class MainWindow(QMainWindow):
         if isinstance(key, PageKey):
             self.navigate_to(key)
 
+    def _on_box_history_requested(self, box_code_text: str) -> None:
+        hist = self.inspection_history_page
+        if hist is not None:
+            hist.search_field.setText(box_code_text)
+            hist.refresh()
+        self.navigate_to(PageKey.INSPECTION_HISTORY)
+
     def _on_review_submitted(self, record: InspectionRecord) -> None:
+        if self.box_intake_page is not None:
+            self.box_intake_page.refresh_catalog_data()
         if record.review is not None:
             self._show_notice(
                 f"✔  Box {record.session.box_code} marked as {record.review.decision.value}"
@@ -758,6 +768,7 @@ class MainWindow(QMainWindow):
         if not self._submit_record(record):
             return
         self.box_intake_page.reset_form()
+        self.box_intake_page.load_order(record.session.order.order_code)
         self.navigate_to(PageKey.BOX_INTAKE)
 
     def _on_session_discarded(self) -> None:

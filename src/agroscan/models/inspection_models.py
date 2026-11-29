@@ -198,9 +198,11 @@ class DetectedUnit:
 
 @dataclass
 class EvidenceImage:
-    """Ảnh tĩnh làm bằng chứng gốc (D-026).
+    """Ảnh tĩnh làm bằng chứng gốc (D-026, 3.3.5.6).
 
     ``sha256`` và ``relative_path`` để trống cho tới khi có tầng lưu trữ SMB.
+    Mỗi ảnh thuộc một ``batch_no`` (mặc định 1); mỗi batch có tối đa một ảnh đếm
+    chính thức ``is_count_image = True`` để tránh đếm trùng vật thể giữa các góc chụp.
     """
 
     captured_at:     datetime = field(default_factory=datetime.now)
@@ -214,6 +216,10 @@ class EvidenceImage:
     model_file: str = ""
     units: list[DetectedUnit] = field(default_factory=list)
     zone: Optional[BoxZone] = None
+    batch_no: int = 1
+    is_count_image: bool = False
+    coverage_note: str = ""
+    fallback_detection: Optional["DetectionResult"] = None
 
 
 @dataclass(frozen=True)
@@ -276,6 +282,145 @@ class DetectionResult:
         if self.total_objects == 0:
             return 0.0
         return self.class_counts.get(defect_class, 0) / self.total_objects
+
+
+@dataclass(frozen=True)
+class BatchCountSummary:
+    """Tổng hợp số lượng vật thể theo từng batch vật lý trong phiên kiểm tra (3.3.5.6)."""
+
+    batch_no: int
+    total_images: int
+    has_count_image: bool
+    count_image_index: Optional[int]
+    total_objects: int
+    class_counts: dict[str, int]
+    mean_confidence: float
+    coverage_note: str = ""
+    is_simulated: bool = True
+
+
+def resolve_batch_count_image(batch_items: list[tuple[int, EvidenceImage]]) -> Optional[tuple[int, EvidenceImage]]:
+    """Chọn ảnh đếm đại diện của một batch.
+
+    Ưu tiên ảnh được đánh dấu rõ ``is_count_image=True`` (lấy ảnh mới nhất nếu có nhiều);
+    nếu chưa đánh dấu rõ thì lùi về ảnh cuối cùng có kết quả phát hiện hoặc ảnh cuối của batch.
+    """
+    if not batch_items:
+        return None
+    explicit = [(idx, ev) for idx, ev in batch_items if ev.is_count_image]
+    if explicit:
+        return explicit[-1]
+    with_det = [(idx, ev) for idx, ev in batch_items if ev.units or ev.fallback_detection is not None]
+    if with_det:
+        return with_det[-1]
+    return batch_items[-1]
+
+
+def summarize_batches(
+    evidence: list[EvidenceImage],
+    total_batches: int = 1,
+    batch_notes: Optional[dict[int, str]] = None,
+) -> list[BatchCountSummary]:
+    """Tổng hợp danh sách ``BatchCountSummary`` cho các batch ``1..N`` của hộp."""
+    grouped: dict[int, list[tuple[int, EvidenceImage]]] = {}
+    max_batch = max(1, int(total_batches))
+    for idx, ev in enumerate(evidence):
+        b_no = max(1, int(ev.batch_no or 1))
+        max_batch = max(max_batch, b_no)
+        grouped.setdefault(b_no, []).append((idx, ev))
+
+    notes_map = batch_notes or {}
+    summaries: list[BatchCountSummary] = []
+    for b_no in range(1, max_batch + 1):
+        items = grouped.get(b_no, [])
+        chosen = resolve_batch_count_image(items)
+        note = notes_map.get(b_no, "")
+        if not note:
+            for _, ev in reversed(items):
+                if ev.coverage_note:
+                    note = ev.coverage_note
+                    break
+        if chosen is None:
+            summaries.append(
+                BatchCountSummary(
+                    batch_no=b_no,
+                    total_images=0,
+                    has_count_image=False,
+                    count_image_index=None,
+                    total_objects=0,
+                    class_counts={},
+                    mean_confidence=0.0,
+                    coverage_note=note,
+                    is_simulated=True,
+                )
+            )
+            continue
+
+        c_idx, c_ev = chosen
+        if c_ev.units:
+            counts: dict[str, int] = {}
+            for u in c_ev.units:
+                counts[u.label] = counts.get(u.label, 0) + 1
+            total_obj = len(c_ev.units)
+            mean_conf = sum(u.confidence for u in c_ev.units) / total_obj
+            sim_flag = bool(c_ev.demo_image or not c_ev.model_file)
+        elif c_ev.fallback_detection is not None:
+            counts = dict(c_ev.fallback_detection.class_counts)
+            total_obj = c_ev.fallback_detection.total_objects
+            mean_conf = c_ev.fallback_detection.mean_confidence
+            sim_flag = c_ev.fallback_detection.is_simulated
+        else:
+            counts = {}
+            total_obj = 0
+            mean_conf = 0.0
+            sim_flag = True
+
+        has_explicit = any(ev.is_count_image for _, ev in items) or total_obj > 0
+        summaries.append(
+            BatchCountSummary(
+                batch_no=b_no,
+                total_images=len(items),
+                has_count_image=has_explicit,
+                count_image_index=c_idx,
+                total_objects=total_obj,
+                class_counts=counts,
+                mean_confidence=mean_conf,
+                coverage_note=note,
+                is_simulated=sim_flag,
+            )
+        )
+    return summaries
+
+
+def aggregate_batch_detections(
+    evidence: list[EvidenceImage],
+    total_batches: int = 1,
+) -> DetectionResult:
+    """Cộng dồn kết quả đếm từ ảnh đếm đại diện của tất cả các batch trong hộp (3.3.5.6)."""
+    summaries = summarize_batches(evidence, total_batches=total_batches)
+    merged_counts: dict[str, int] = {}
+    total_objects = 0
+    weighted_conf = 0.0
+    any_simulated = False
+    any_counted = False
+
+    for s in summaries:
+        if s.total_images == 0:
+            continue
+        any_counted = True
+        any_simulated = any_simulated or s.is_simulated
+        total_objects += s.total_objects
+        weighted_conf += s.mean_confidence * s.total_objects
+        for cls, cnt in s.class_counts.items():
+            merged_counts[cls] = merged_counts.get(cls, 0) + cnt
+
+    mean_conf = (weighted_conf / total_objects) if total_objects > 0 else 0.0
+    return DetectionResult(
+        total_objects=total_objects,
+        class_counts=merged_counts,
+        mean_confidence=round(mean_conf, 4),
+        is_simulated=(any_simulated or not any_counted),
+    )
 
 
 @dataclass
@@ -346,6 +491,10 @@ class InspectionRecord:
     @property
     def coverage(self) -> BoxCoverageStatus:
         return compute_box_coverage(self.evidence)
+
+    @property
+    def batches(self) -> list[BatchCountSummary]:
+        return summarize_batches(self.evidence)
 
 
 @dataclass

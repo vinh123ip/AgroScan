@@ -23,7 +23,6 @@ from PySide6.QtMultimedia import (
     QMediaCaptureSession,
     QMediaDevices,
 )
-from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -45,6 +44,7 @@ from PySide6.QtWidgets import (
 
 from agroscan.models.inspection_models import (
     AuditEvent,
+    BatchCountSummary,
     DetectedUnit,
     BoxCoverageStatus,
     BoxZone,
@@ -53,7 +53,9 @@ from agroscan.models.inspection_models import (
     InspectionRecord,
     InspectionSession,
     REQUIRED_COVERAGE_ZONES,
+    aggregate_batch_detections,
     compute_box_coverage,
+    summarize_batches,
 )
 from agroscan.models.vlm_models import VlmAnalysis
 from agroscan.services import mock_ai, rule_engine, vlm_client
@@ -67,9 +69,21 @@ from agroscan.services.yolo_engine import (
     draw_detections_on_qimage,
 )
 from agroscan.ui.components.evidence_strip import EvidenceStrip
+from agroscan.ui.components.live_video_overlay import LiveVideoOverlayWidget
 from agroscan.ui.components.page_layout import SectionCard, make_hint
 from agroscan.ui.components.status_badge import StatusBadge
 from agroscan.ui.components.vlm_result_panel import VlmResultPanel
+
+
+class _ZonePill(QLabel):
+    """Clickable side pill (Top / Left / Right / Bottom / Inner)."""
+
+    clicked = Signal()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 — Qt override
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
 
 
 class LiveInspectionPage(QWidget):
@@ -96,9 +110,16 @@ class LiveInspectionPage(QWidget):
         self._analysis_token = 0
         self._is_analyzing = False
         self._frame_history: dict[str, deque] = {}
-
-        # Simulation feed state (D-031)
+        self._active_batch: int = 1
+        self._total_batches: int = 1
+        self._batch_notes: dict[int, str] = {}
+        self._latest_frame_counts: dict[str, int] = {}
+        # Pending (unsaved) images added with the "+" tile, per box side:
+        # (preview QImage, original bytes, format, file path)
+        self._staged: dict[BoxZone, list[tuple[QImage, bytes, str, str]]] = {}
         self._is_sim_mode: bool = False
+        self._imported_feed_active: bool = False
+        self._imported_file_name: str = ""
         self._custom_original: Optional[tuple[bytes, str]] = None
         self._custom_sim_image: Optional[QImage] = None
         self._current_raw_sim_image: Optional[QImage] = None
@@ -183,14 +204,25 @@ class LiveInspectionPage(QWidget):
 
         self.feed_mode_combo = QComboBox()
         self.feed_mode_combo.setObjectName("FormCombo")
-        self.feed_mode_combo.addItem("🎥  Physical Camera (Live)", userData="camera")
-        self.feed_mode_combo.addItem("🧪  Simulation Feed (Demo / D-031)", userData="simulation")
-        self.feed_mode_combo.setMinimumWidth(150)
+        self.feed_mode_combo.addItem("🎥  Physical Camera", userData="camera")
+        self.feed_mode_combo.addItem("🧪  Simulation Feed", userData="simulation")
+        self.feed_mode_combo.setMinimumWidth(130)
+        self.feed_mode_combo.setMaximumWidth(210)
         self.feed_mode_combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
-        self.feed_mode_combo.setMinimumContentsLength(12)
-        source_bar.addWidget(self.feed_mode_combo, 1)
+        self.feed_mode_combo.setMinimumContentsLength(10)
+        source_bar.addWidget(self.feed_mode_combo)
+
+        # Import sits right next to the feed source (loads an image onto the feed only)
+        self.btn_import = QPushButton(tr("live.import"))
+        self.btn_import.setObjectName("SecondaryButton")
+        self.btn_import.setFixedHeight(42)
+        self.btn_import.setMinimumWidth(96)
+        self.btn_import.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_import.setToolTip("Load an image file onto the inspection feed")
+        self.btn_import.clicked.connect(self._import_original)
+        source_bar.addWidget(self.btn_import)
 
         self.sim_controls_widget = QWidget()
         self.sim_controls_widget.setMinimumWidth(0)
@@ -213,26 +245,25 @@ class LiveInspectionPage(QWidget):
         self.sim_sample_combo.addItem("🍌 Bruised Bananas (Fail - 15% bruised)", userData="bruised")
         self.sim_sample_combo.addItem("🍌 Rotten Bananas (Fail - 1 critical rotten)", userData="rotten")
         self.sim_sample_combo.addItem("🍎 Fresh Apples (Pass)", userData="apple_fresh")
-        self.sim_sample_combo.addItem("📁 Custom Image File...", userData="custom")
         sim_layout.addWidget(self.sim_sample_combo, 1)
-
-        self.btn_load_custom = QPushButton("Browse...")
-        self.btn_load_custom.setObjectName("SecondaryButton")
-        self.btn_load_custom.setFixedHeight(32)
-        self.btn_load_custom.setVisible(False)
-        sim_layout.addWidget(self.btn_load_custom)
 
         self.sim_controls_widget.setVisible(False)
         source_bar.addWidget(self.sim_controls_widget, 1)
         source_bar.addStretch()
+        self.overlay_toggle_check = QCheckBox(tr("live.overlay_toggle"))
+        self.overlay_toggle_check.setChecked(True)
+        self.overlay_toggle_check.setToolTip(
+            "Toggle live YOLO bounding boxes and cumulative multi-batch count HUD overlays."
+        )
+        source_bar.addWidget(self.overlay_toggle_check)
         column.addLayout(source_bar)
 
         self.camera_stack = QStackedWidget()
         self.camera_stack.setObjectName("CameraFrame")
         self.camera_stack.setMinimumHeight(280)
 
-        self.video_widget = QVideoWidget()
-        self._capture_session.setVideoOutput(self.video_widget)
+        self.video_widget = LiveVideoOverlayWidget(attach_sink=True)
+        self._capture_session.setVideoOutput(self.video_widget.videoSink())
         self.camera_stack.addWidget(self.video_widget)
 
         no_camera = QWidget()
@@ -279,8 +310,7 @@ class LiveInspectionPage(QWidget):
         sim_p_layout = QVBoxLayout(sim_panel)
         sim_p_layout.setContentsMargins(0, 0, 0, 0)
         sim_p_layout.setSpacing(0)
-        self.sim_frame_label = QLabel()
-        self.sim_frame_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.sim_frame_label = LiveVideoOverlayWidget(attach_sink=False)
         self.sim_frame_label.setMinimumHeight(280)
         sim_p_layout.addWidget(self.sim_frame_label)
         self.camera_stack.addWidget(sim_panel)
@@ -299,15 +329,74 @@ class LiveInspectionPage(QWidget):
         self.btn_deep.setObjectName("SecondaryButton")
         self.btn_capture = QPushButton(tr("live.capture_btn"))
         self.btn_capture.setObjectName("PrimaryButton")
-        self.btn_import = QPushButton(tr("live.import"))
-        self.btn_import.setObjectName("SecondaryButton")
-        self.btn_import.clicked.connect(self._import_original)
-        for btn, width in ((self.btn_deep, 130), (self.btn_import, 110), (self.btn_capture, 140)):
+        for btn, width in ((self.btn_deep, 140), (self.btn_capture, 150)):
             btn.setFixedHeight(44)
             btn.setMinimumWidth(width)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             controls.addWidget(btn)
         column.addLayout(controls)
+
+        # Physical Sub-Batches & Batch Count Control (3.3.5.6)
+        self.batch_card = SectionCard(tr("live.batch.title"))
+        batch_top = QHBoxLayout()
+        batch_top.setSpacing(8)
+        self.batch_select_label = QLabel(tr("live.batch.active"))
+        self.batch_select_label.setObjectName("InlineFormLabel")
+        self.batch_combo = QComboBox()
+        self.batch_combo.setObjectName("FormCombo")
+        self.batch_combo.setMinimumWidth(90)
+        self.batch_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.batch_combo.setMinimumContentsLength(8)
+        self.btn_add_batch = QPushButton(tr("live.batch.add_btn"))
+        self.btn_add_batch.setObjectName("SecondaryButton")
+        self.btn_add_batch.setFixedHeight(36)
+        self.btn_add_batch.setMinimumWidth(0)
+        self.btn_add_batch.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.count_image_check = QCheckBox(tr("live.batch.mark_count"))
+        self.count_image_check.setChecked(True)
+        self.count_image_check.setToolTip(
+            "When checked, the next captured image is set as the official count image "
+            "for the active batch (each batch has at most one count image)."
+        )
+        batch_top.addWidget(self.batch_select_label)
+        batch_top.addWidget(self.batch_combo, 1)
+        batch_top.addWidget(self.btn_add_batch)
+        batch_top.addWidget(self.count_image_check)
+        self.batch_card.body.addLayout(batch_top)
+
+        batch_pills_row = QHBoxLayout()
+        batch_pills_row.setSpacing(6)
+        self._batch_pills_holder = QWidget()
+        self._batch_pills_holder.setMinimumWidth(0)
+        self._batch_pills_layout = QHBoxLayout(self._batch_pills_holder)
+        self._batch_pills_layout.setContentsMargins(0, 0, 0, 0)
+        self._batch_pills_layout.setSpacing(6)
+        batch_pills_row.addWidget(self._batch_pills_holder)
+        self.batch_summary_label = QLabel("")
+        self.batch_summary_label.setObjectName("HintLabel")
+        self.batch_summary_label.setWordWrap(True)
+        self.batch_summary_label.setMinimumWidth(0)
+        batch_pills_row.addWidget(self.batch_summary_label, 1)
+        self.batch_card.body.addLayout(batch_pills_row)
+
+        batch_note_row = QHBoxLayout()
+        batch_note_row.setSpacing(8)
+        self.batch_note_field = QLineEdit()
+        self.batch_note_field.setObjectName("FormField")
+        self.batch_note_field.setMinimumWidth(0)
+        self.batch_note_field.setPlaceholderText(tr("live.batch.note_placeholder"))
+        self.btn_remove_batch = QPushButton(tr("live.batch.remove_btn"))
+        self.btn_remove_batch.setObjectName("DangerButton")
+        self.btn_remove_batch.setFixedHeight(36)
+        self.btn_remove_batch.setMinimumWidth(0)
+        self.btn_remove_batch.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_remove_batch.setVisible(False)
+        batch_note_row.addWidget(self.batch_note_field, 1)
+        batch_note_row.addWidget(self.btn_remove_batch)
+        self.batch_card.body.addLayout(batch_note_row)
+        column.addWidget(self.batch_card)
 
         # Whole-Box Coverage Panel (3.4.5.1)
         self.coverage_card = SectionCard(tr("live.coverage.title"))
@@ -325,14 +414,16 @@ class LiveInspectionPage(QWidget):
         for z in BoxZone:
             self.zone_combo.addItem(tr(f"zone.{z.value}"), userData=z)
         self.auto_advance_check = QCheckBox(tr("live.coverage.auto_advance"))
-        self.auto_advance_check.setChecked(True)
+        self.auto_advance_check.setChecked(False)
+        # Side is now chosen by clicking the pills below; keep legacy controls hidden.
+        for hidden in (self.side_label, self.zone_combo, self.auto_advance_check):
+            hidden.setVisible(False)
         self.coverage_status_label = QLabel("")
         self.coverage_status_label.setObjectName("HintLabel")
         self.coverage_status_label.setWordWrap(True)
         cov_top.addWidget(self.side_label)
         cov_top.addWidget(self.zone_combo)
         cov_top.addWidget(self.auto_advance_check)
-        cov_top.addStretch()
         cov_top.addWidget(self.coverage_status_label, 1)
         self.coverage_card.body.addLayout(cov_top)
 
@@ -347,24 +438,27 @@ class LiveInspectionPage(QWidget):
         pills_row.setSpacing(8)
         self._zone_pills: dict[BoxZone, QLabel] = {}
         for z in BoxZone:
-            pill = QLabel("")
+            pill = _ZonePill("")
             pill.setObjectName("CoveragePill")
             pill.setProperty("covered", "false")
+            pill.setProperty("active", "false")
+            pill.setCursor(Qt.CursorShape.PointingHandCursor)
+            pill.setToolTip("Click to view / add evidence for this side")
+            pill.clicked.connect(lambda zone=z: self.set_capture_zone(zone))
             pills_row.addWidget(pill)
             self._zone_pills[z] = pill
         pills_row.addStretch()
         self.coverage_card.body.addLayout(pills_row)
         column.addWidget(self.coverage_card)
 
-        evidence_card = SectionCard("Evidence Images")
+        self.evidence_card = SectionCard("Evidence Images")
         self.evidence_strip = EvidenceStrip()
-        evidence_card.body.addWidget(self.evidence_strip)
-        evidence_card.body.addWidget(make_hint(
-            "Official results are computed from captured still images, not from the live "
-            "video. View tags track camera angles. Confirm that all contents are visible in the count image before submission."
-        ))
-        column.addWidget(evidence_card)
+        self.evidence_strip.set_details_items_provider(lambda: self._evidence)
+        self.evidence_card.body.addWidget(self.evidence_strip)
+        column.addWidget(self.evidence_card)
         self._refresh_coverage_ui()
+        self._refresh_batch_ui()
+        self._refresh_evidence_strip()
         return column
 
     def _build_side_panel(self) -> QWidget:
@@ -382,8 +476,31 @@ class LiveInspectionPage(QWidget):
         layout.setContentsMargins(0, 0, 12, 0)
         layout.setSpacing(16)
 
-        # Realtime metrics
-        realtime = SectionCard("Realtime (Simulated)")
+        # Next box & Session Actions at the very top (level with Camera Feed, D-020)
+        self.next_card = SectionCard("Next Box")
+        self.next_scan_field = QLineEdit()
+        self.next_scan_field.setObjectName("FormField")
+        self.next_scan_field.setMinimumWidth(0)
+        self.next_scan_field.setPlaceholderText("Scan next box to submit this one")
+        self.next_card.body.addWidget(self.next_scan_field)
+        self.error_label = QLabel("")
+        self.error_label.setObjectName("InlineErrorLabel")
+        self.error_label.setWordWrap(True)
+        self.error_label.setVisible(False)
+        self.next_card.body.addWidget(self.error_label)
+        layout.addWidget(self.next_card)
+
+        self.btn_finish = QPushButton("Finish Inspection  →")
+        self.btn_finish.setObjectName("PrimaryButton")
+        self.btn_discard = QPushButton("Discard Session")
+        self.btn_discard.setObjectName("DangerButton")
+        for btn in (self.btn_finish, self.btn_discard):
+            btn.setFixedHeight(44)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            layout.addWidget(btn)
+
+        # Realtime & Cumulative Batch metrics
+        realtime = SectionCard("Realtime & Batch Counts")
         self.realtime_total = QLabel("—")
         self.realtime_total.setObjectName("RealtimeValue")
         realtime.body.addWidget(QLabel("Objects in frame", objectName="KeyLabel"))
@@ -392,7 +509,22 @@ class LiveInspectionPage(QWidget):
         self.realtime_grid.setVerticalSpacing(8)
         realtime.body.addLayout(self.realtime_grid)
         self._realtime_labels: dict[str, QLabel] = {}
+        divider = QFrame()
+        divider.setObjectName("FormDivider")
+        divider.setFrameShape(QFrame.Shape.HLine)
+        realtime.body.addWidget(divider)
+        self.cumulative_title_label = QLabel(tr("live.realtime.cumulative_key"))
+        self.cumulative_title_label.setObjectName("KeyLabel")
+        self.cumulative_title_label.setWordWrap(True)
+        realtime.body.addWidget(self.cumulative_title_label)
+        self.cumulative_box_label = QLabel("0 items  (0/1 batches counted)")
+        self.cumulative_box_label.setObjectName("ValueLabel")
+        self.cumulative_box_label.setWordWrap(True)
+        realtime.body.addWidget(self.cumulative_box_label)
+        self.cumulative_breakdown_label = make_hint("—")
+        realtime.body.addWidget(self.cumulative_breakdown_label)
         self.model_label = make_hint("")
+        self.model_label.setVisible(False)
         realtime.body.addWidget(self.model_label)
         layout.addWidget(realtime)
 
@@ -403,7 +535,9 @@ class LiveInspectionPage(QWidget):
         self.deep_suggestion.setWordWrap(True)
         self.deep_suggestion.setVisible(False)
         self.vlm_panel = VlmResultPanel()
-        scenario_row = QHBoxLayout()
+        self.scenario_widget = QWidget()
+        scenario_row = QHBoxLayout(self.scenario_widget)
+        scenario_row.setContentsMargins(0, 0, 0, 0)
         scenario_row.setSpacing(8)
         scenario_label = QLabel("Demo outcome")
         scenario_label.setObjectName("InlineFormLabel")
@@ -422,33 +556,11 @@ class LiveInspectionPage(QWidget):
             self.scenario_combo.addItem(scenario.value, userData=scenario)
         scenario_row.addWidget(scenario_label)
         scenario_row.addWidget(self.scenario_combo, 1)
+        self.scenario_widget.setVisible(self._demo)
         self.deep_card.body.addWidget(self.deep_suggestion)
         self.deep_card.body.addWidget(self.vlm_panel)
-        self.deep_card.body.addLayout(scenario_row)
+        self.deep_card.body.addWidget(self.scenario_widget)
         layout.addWidget(self.deep_card, 1)
-
-        # Next box (D-020)
-        next_card = SectionCard("Next Box")
-        self.next_scan_field = QLineEdit()
-        self.next_scan_field.setObjectName("FormField")
-        self.next_scan_field.setMinimumWidth(0)
-        self.next_scan_field.setPlaceholderText("Scan next box to submit this one")
-        next_card.body.addWidget(self.next_scan_field)
-        self.error_label = QLabel("")
-        self.error_label.setObjectName("InlineErrorLabel")
-        self.error_label.setWordWrap(True)
-        self.error_label.setVisible(False)
-        next_card.body.addWidget(self.error_label)
-        layout.addWidget(next_card)
-
-        self.btn_finish = QPushButton("Finish Inspection  →")
-        self.btn_finish.setObjectName("PrimaryButton")
-        self.btn_discard = QPushButton("Discard Session")
-        self.btn_discard.setObjectName("DangerButton")
-        for btn in (self.btn_finish, self.btn_discard):
-            btn.setFixedHeight(44)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            layout.addWidget(btn)
         scroll.setWidget(panel)
         return scroll
 
@@ -465,7 +577,15 @@ class LiveInspectionPage(QWidget):
         self.btn_switch_sim.clicked.connect(lambda: self.feed_mode_combo.setCurrentIndex(1))
         self.feed_mode_combo.currentIndexChanged.connect(self._on_feed_mode_changed)
         self.sim_sample_combo.currentIndexChanged.connect(self._on_sim_sample_changed)
-        self.btn_load_custom.clicked.connect(self._on_browse_custom_image)
+        self.overlay_toggle_check.toggled.connect(self._on_overlay_toggled)
+        self.batch_combo.currentIndexChanged.connect(self._on_batch_combo_changed)
+        self.btn_add_batch.clicked.connect(self.add_new_batch)
+        self.btn_remove_batch.clicked.connect(self.remove_empty_active_batch)
+        self.batch_note_field.textEdited.connect(self._on_batch_note_edited)
+        self.zone_combo.currentIndexChanged.connect(self._on_zone_changed)
+        self.evidence_strip.add_requested.connect(self._on_strip_add_requested)
+        self.evidence_strip.save_requested.connect(self._on_strip_save_requested)
+        self.evidence_strip.cancel_requested.connect(self._on_strip_cancel_requested)
         self.btn_capture.clicked.connect(self._on_capture)
         self.btn_deep.clicked.connect(self._on_deep_analysis)
         self.vlm_panel.retry_requested.connect(self._on_deep_analysis)
@@ -488,6 +608,20 @@ class LiveInspectionPage(QWidget):
         self.btn_discard.setText(tr("live.discard_btn"))
         self.side_label.setText(tr("live.coverage.active_side"))
         self.auto_advance_check.setText(tr("live.coverage.auto_advance"))
+        self.overlay_toggle_check.setText(tr("live.overlay_toggle"))
+        self.batch_select_label.setText(tr("live.batch.active"))
+        self.btn_add_batch.setText(tr("live.batch.add_btn"))
+        self.btn_remove_batch.setText(tr("live.batch.remove_btn"))
+        self.count_image_check.setText(tr("live.batch.mark_count"))
+        self.batch_note_field.setPlaceholderText(tr("live.batch.note_placeholder"))
+        self.cumulative_title_label.setText(tr("live.realtime.cumulative_key"))
+        for card, key in (
+            (self.batch_card, "live.batch.title"),
+            (self.coverage_card, "live.coverage.title"),
+        ):
+            title_lbl = card.findChild(QLabel, "FormSectionTitle")
+            if title_lbl is not None:
+                title_lbl.setText(tr(key).upper())
         current_zone = self.zone_combo.currentData()
         self.zone_combo.blockSignals(True)
         for idx, z in enumerate(BoxZone):
@@ -498,6 +632,7 @@ class LiveInspectionPage(QWidget):
                 self.zone_combo.setCurrentIndex(pos)
         self.zone_combo.blockSignals(False)
         self._refresh_coverage_ui()
+        self._refresh_batch_ui()
 
     @property
     def coverage_status(self) -> BoxCoverageStatus:
@@ -541,14 +676,74 @@ class LiveInspectionPage(QWidget):
                 )
             )
 
+        active_zone = self.current_capture_zone()
         for z, pill in self._zone_pills.items():
             covered = z in cov.captured_zones
             is_req = z in REQUIRED_COVERAGE_ZONES
             prefix = "✔ " if covered else ("○ " if is_req else "+ ")
-            pill.setText(f"{prefix}{tr(f'zone.short.{z.value}')}")
+            n_zone = sum(1 for ev in self._evidence if ev.zone == z)
+            suffix = f" ({n_zone})" if n_zone > 1 else ""
+            pill.setText(f"{prefix}{tr(f'zone.short.{z.value}')}{suffix}")
             pill.setProperty("covered", "true" if covered else "false")
+            pill.setProperty("active", "true" if z == active_zone else "false")
             pill.style().unpolish(pill)
             pill.style().polish(pill)
+
+    # ------------------------------------------------------------------
+    # Per-side Evidence view: saved images, pending "+" images, Save / Cancel
+    # ------------------------------------------------------------------
+
+    def _on_zone_changed(self, _index: int = 0) -> None:
+        self._refresh_coverage_ui()
+        self._refresh_evidence_strip()
+        self._sync_viewport_overlays()
+
+    def _refresh_evidence_strip(self) -> None:
+        zone = self.current_capture_zone()
+        pairs = [
+            (ev, img)
+            for ev, img in zip(self._evidence, self._images)
+            if ev.zone == zone or (ev.zone is None and zone == BoxZone.TOP)
+        ]
+        staged = [entry[0] for entry in self._staged.get(zone, [])]
+        self.evidence_strip.set_zone_view(
+            [p[0] for p in pairs],
+            [p[1] for p in pairs],
+            staged,
+            total_count=len(self._evidence),
+            allow_add=self._session is not None,
+        )
+        title = self.evidence_card.findChild(QLabel, "FormSectionTitle")
+        if title is not None:
+            title.setText(f"EVIDENCE IMAGES · {tr(f'zone.{zone.value}').upper()}")
+
+    def _on_strip_add_requested(self) -> None:
+        """"+" tile: add exactly one image (pending until Save)."""
+        if self._session is None:
+            return
+        selected = self._select_original_with_path()
+        if selected is None:
+            return
+        image, data, fmt, path = selected
+        self._staged.setdefault(self.current_capture_zone(), []).append((image, data, fmt, path))
+        self.error_label.setVisible(False)
+        self._refresh_evidence_strip()
+
+    def _on_strip_cancel_requested(self) -> None:
+        self._staged.pop(self.current_capture_zone(), None)
+        self._refresh_evidence_strip()
+
+    def _on_strip_save_requested(self) -> None:
+        zone = self.current_capture_zone()
+        entries = self._staged.pop(zone, [])
+        for idx, (image, data, fmt, _path) in enumerate(entries):
+            before = len(self._evidence)
+            self._capture_evidence(image, "imported_image", False, (data, fmt))
+            if len(self._evidence) == before:
+                # Saving failed (error already shown): keep the rest pending
+                self._staged[zone] = entries[idx:]
+                break
+        self._refresh_evidence_strip()
 
     def _advance_to_next_uncovered_zone(self) -> None:
         if not self.auto_advance_check.isChecked():
@@ -569,10 +764,211 @@ class LiveInspectionPage(QWidget):
     def captured_images(self) -> list[QImage]:
         return list(self._images)
 
+    @property
+    def active_batch(self) -> int:
+        return self._active_batch
+
+    @property
+    def total_batches(self) -> int:
+        return self._total_batches
+
+    @property
+    def batch_summaries(self) -> list[BatchCountSummary]:
+        return summarize_batches(
+            self._evidence,
+            total_batches=self._total_batches,
+            batch_notes=self._batch_notes,
+        )
+
+    def add_new_batch(self) -> int:
+        """Create a new physical sub-batch (Batch #k) and make it active (3.3.5.6)."""
+        self._total_batches += 1
+        self._active_batch = self._total_batches
+        self.count_image_check.setChecked(True)
+        if self._session is not None:
+            self._session_audit.append(
+                AuditEvent(
+                    action=f"Batch #{self._active_batch} Opened",
+                    actor=self._session.inspector,
+                    role="Inspector",
+                    timestamp=datetime.now(),
+                    details=f"Physical sub-batch #{self._active_batch} initialized",
+                )
+            )
+        self.error_label.setVisible(False)
+        self._refresh_batch_ui()
+        self._sync_viewport_overlays()
+        return self._active_batch
+
+    def remove_empty_active_batch(self) -> bool:
+        """Remove the currently selected batch if it has 0 captured images and >1 batch exists."""
+        if self._total_batches <= 1:
+            return False
+        target = self._active_batch
+        if any(max(1, ev.batch_no) == target for ev in self._evidence):
+            return False
+        # Shift higher batch numbers down by 1 so sequence stays contiguous 1..N
+        for ev in self._evidence:
+            if ev.batch_no > target:
+                ev.batch_no -= 1
+        updated_notes: dict[int, str] = {}
+        for b_no, txt in self._batch_notes.items():
+            if b_no < target:
+                updated_notes[b_no] = txt
+            elif b_no > target:
+                updated_notes[b_no - 1] = txt
+        self._batch_notes = updated_notes
+        self._total_batches -= 1
+        self._active_batch = min(target, self._total_batches)
+        self._refresh_evidence_strip()
+        self._recompute_aggregated_detection()
+        self._refresh_batch_ui()
+        self._sync_viewport_overlays()
+        return True
+
+    def set_active_batch(self, batch_no: int) -> None:
+        clamped = max(1, min(int(batch_no), self._total_batches))
+        self._active_batch = clamped
+        idx = self.batch_combo.findData(clamped)
+        if idx >= 0 and self.batch_combo.currentIndex() != idx:
+            self.batch_combo.blockSignals(True)
+            self.batch_combo.setCurrentIndex(idx)
+            self.batch_combo.blockSignals(False)
+        self.batch_note_field.setText(self._batch_notes.get(clamped, ""))
+        self._refresh_batch_ui()
+        self._sync_viewport_overlays()
+
+    def mark_evidence_as_count_image(self, evidence_index: int) -> bool:
+        """Promote ``_evidence[evidence_index]`` to be the sole official count image of its batch."""
+        if not 0 <= evidence_index < len(self._evidence):
+            return False
+        target = self._evidence[evidence_index]
+        b_no = max(1, int(target.batch_no or 1))
+        for idx, ev in enumerate(self._evidence):
+            if max(1, int(ev.batch_no or 1)) == b_no:
+                ev.is_count_image = idx == evidence_index
+        self._refresh_evidence_strip()
+        self._recompute_aggregated_detection()
+        self._refresh_batch_ui()
+        self._sync_viewport_overlays()
+        return True
+
+    def _on_overlay_toggled(self, checked: bool) -> None:
+        self.video_widget.set_overlay_enabled(checked)
+        self.sim_frame_label.set_overlay_enabled(checked)
+
+    def _on_batch_combo_changed(self, index: int) -> None:
+        b_no = self.batch_combo.itemData(index)
+        if isinstance(b_no, int):
+            self._active_batch = b_no
+            self.batch_note_field.setText(self._batch_notes.get(b_no, ""))
+            self._refresh_batch_ui()
+            self._sync_viewport_overlays()
+
+    def _on_batch_note_edited(self, text: str) -> None:
+        cleaned = text.strip()
+        self._batch_notes[self._active_batch] = cleaned
+        for ev in self._evidence:
+            if max(1, int(ev.batch_no or 1)) == self._active_batch:
+                ev.coverage_note = cleaned
+
+    def _recompute_aggregated_detection(self) -> None:
+        if not self._evidence:
+            self._detection = None
+            return
+        self._detection = aggregate_batch_detections(self._evidence, total_batches=self._total_batches)
+
+    def _refresh_batch_ui(self) -> None:
+        summaries = self.batch_summaries
+        self.batch_combo.blockSignals(True)
+        self.batch_combo.clear()
+        for s in summaries:
+            mark = "✔" if s.has_count_image and s.total_images > 0 else "○"
+            self.batch_combo.addItem(
+                f"Batch #{s.batch_no} ({s.total_objects} · {mark})",
+                userData=s.batch_no,
+            )
+        idx = self.batch_combo.findData(self._active_batch)
+        self.batch_combo.setCurrentIndex(max(0, idx))
+        self.batch_combo.blockSignals(False)
+
+        if self.batch_note_field.text() != self._batch_notes.get(self._active_batch, "") and not self.batch_note_field.hasFocus():
+            self.batch_note_field.setText(self._batch_notes.get(self._active_batch, ""))
+
+        while self._batch_pills_layout.count():
+            w = self._batch_pills_layout.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+
+        for s in summaries[:6]:
+            pill = QLabel(f"{'✔' if (s.has_count_image and s.total_images > 0) else '○'} B{s.batch_no}: {s.total_objects}")
+            pill.setObjectName("CoveragePill")
+            pill.setProperty("covered", "true" if (s.has_count_image and s.total_images > 0) else "false")
+            self._batch_pills_layout.addWidget(pill)
+
+        counted_batches = sum(1 for s in summaries if s.total_images > 0 and s.has_count_image)
+        agg = aggregate_batch_detections(self._evidence, total_batches=self._total_batches)
+        self.batch_summary_label.setText(
+            tr(
+                "live.batch.summary",
+                batches=len(summaries),
+                counted=counted_batches,
+                total=agg.total_objects,
+            )
+        )
+
+        active_empty = not any(max(1, ev.batch_no) == self._active_batch for ev in self._evidence)
+        self.btn_remove_batch.setVisible(self._total_batches > 1 and active_empty)
+
+        if hasattr(self, "cumulative_box_label"):
+            self.cumulative_box_label.setText(
+                f"{agg.total_objects} items  ({counted_batches}/{len(summaries)} batches)"
+            )
+            if agg.class_counts:
+                parts = [f"{cls.capitalize()}: {cnt}" for cls, cnt in agg.class_counts.items()]
+                self.cumulative_breakdown_label.setText("  ·  ".join(parts))
+            else:
+                self.cumulative_breakdown_label.setText("—")
+
+    def _sync_viewport_overlays(self) -> None:
+        summaries = self.batch_summaries
+        active_summary = next(
+            (s for s in summaries if s.batch_no == self._active_batch),
+            summaries[0] if summaries else None,
+        )
+        agg = aggregate_batch_detections(self._evidence, total_batches=self._total_batches)
+        zone_txt = tr(f"zone.short.{self.current_capture_zone().value}")
+        batch_counted = bool(active_summary and active_summary.total_images > 0 and active_summary.has_count_image)
+        batch_objs = active_summary.total_objects if active_summary else 0
+
+        for vp in (self.video_widget, self.sim_frame_label):
+            vp.update_batch_hud(
+                active_batch=self._active_batch,
+                total_batches=self._total_batches,
+                active_zone_text=zone_txt,
+                batch_has_count_image=batch_counted,
+                frame_counts=self._latest_frame_counts,
+                active_batch_objects=batch_objs,
+                box_total_objects=agg.total_objects,
+                box_class_counts=agg.class_counts,
+            )
+
     def start_session(self, session: InspectionSession) -> None:
         self._session = session
         self._evidence, self._images = [], []
         self._detection, self._deep_analysis = None, None
+        self._active_batch = 1
+        self._total_batches = 1
+        self._batch_notes = {}
+        self._latest_frame_counts = {}
+        self._imported_feed_active = False
+        self._imported_file_name = ""
+        self._custom_sim_image = None
+        self._custom_original = None
+        self.count_image_check.setChecked(True)
+        self.batch_note_field.clear()
+        self.video_widget.clear()
+        self.sim_frame_label.clear()
         self._session_audit = [
             AuditEvent(
                 action="Session Created",
@@ -587,6 +983,8 @@ class LiveInspectionPage(QWidget):
         self.btn_deep.setText(tr("live.deep_btn"))
         self.set_capture_zone(BoxZone.TOP)
         self._refresh_coverage_ui()
+        self._refresh_batch_ui()
+        self._sync_viewport_overlays()
         self._frame_history = {
             cls: deque(maxlen=self._SMOOTHING_FRAMES) for cls in session.product.detect_classes
         }
@@ -597,20 +995,14 @@ class LiveInspectionPage(QWidget):
         )
         self.status_badge.set_value(session.status)
         model_loaded = self._yolo_engine.load_for_product(session.product)
-        if model_loaded:
-            loaded_name = self._yolo_engine.model_path.name if self._yolo_engine.model_path else ""
-            suffix = (
-                "ONNX Runtime loaded"
-                if loaded_name == session.product.model_file
-                else f"generic fallback: {loaded_name}"
-            )
-            self.model_label.setText(f"Model: {session.product.model_file}  ({suffix})")
+        self.model_label.setVisible(not model_loaded)
+        if not model_loaded:
+            self.model_label.setText("⚠  AI detector weights unavailable — using simulated counts")
         else:
-            self.model_label.setText(
-                f"Model: {session.product.model_file}  (not loaded — simulated counts)"
-            )
+            self.model_label.setText("")
         self._build_realtime_rows(session.product.detect_classes)
-        self.evidence_strip.set_evidence([])
+        self._staged.clear()
+        self._refresh_evidence_strip()
         self.vlm_panel.set_idle()
         self.deep_suggestion.setVisible(False)
         self.next_scan_field.clear()
@@ -621,9 +1013,13 @@ class LiveInspectionPage(QWidget):
 
     def finalize(self) -> Optional[InspectionRecord]:
         """Đóng phiên hiện tại thành InspectionRecord; None nếu chưa có ảnh bằng chứng."""
-        if self._session is None or not self._evidence or self._detection is None:
+        if self._session is None or not self._evidence:
+            return None
+        self._recompute_aggregated_detection()
+        if self._detection is None:
             return None
         assessment = rule_engine.assess_quality(self._session.product, self._detection)
+        summaries = [s for s in self.batch_summaries if s.total_images > 0]
         audit = list(self._session_audit)
         audit.append(
             AuditEvent(
@@ -633,6 +1029,7 @@ class LiveInspectionPage(QWidget):
                 timestamp=datetime.now(),
                 details=(
                     f"AI recommendation: {assessment.recommendation.value} · "
+                    f"{len(summaries)} batch(es) ({self._detection.total_objects} items) · "
                     f"coverage {self.coverage_status.percentage:.0f}%"
                 ),
             )
@@ -653,8 +1050,22 @@ class LiveInspectionPage(QWidget):
         self._images.clear()
         self._session_audit.clear()
         self._detection = self._deep_analysis = None
-        self.evidence_strip.set_evidence([])
+        self._active_batch = 1
+        self._total_batches = 1
+        self._batch_notes.clear()
+        self._latest_frame_counts.clear()
+        self._imported_feed_active = False
+        self._imported_file_name = ""
+        self._custom_sim_image = None
+        self._custom_original = None
+        self.batch_note_field.clear()
+        self.video_widget.clear()
+        self.sim_frame_label.clear()
+        self._staged.clear()
+        self._refresh_evidence_strip()
         self._refresh_coverage_ui()
+        self._refresh_batch_ui()
+        self._sync_viewport_overlays()
         self._analysis_token += 1
         self._is_analyzing = False
         self.btn_deep.setText(tr("live.deep_btn"))
@@ -687,10 +1098,17 @@ class LiveInspectionPage(QWidget):
         self._stop_camera()
         if self._session is None:
             return
+        if self._imported_feed_active and self._custom_sim_image is not None:
+            self.camera_stack.setCurrentWidget(self._sim_panel)
+            self._update_sim_frame()
+            self.camera_label.setText(f"Imported: {self._imported_file_name}")
+            self._realtime_timer.start()
+            self._update_buttons()
+            return
         if self._is_sim_mode:
             self.camera_stack.setCurrentWidget(self._sim_panel)
             self._update_sim_frame()
-            self.camera_label.setText("Feed: Simulation / Demo Mode (D-031)")
+            self.camera_label.setText("Feed: Simulation")
             self._realtime_timer.start()
             self._update_buttons()
             return
@@ -775,43 +1193,50 @@ class LiveInspectionPage(QWidget):
     def _on_yolo_inference_ready(self, output: YoloInferenceOutput) -> None:
         if self._session is None:
             return
+        self._latest_frame_counts = dict(output.detection.class_counts)
         self._apply_realtime_counts(output.detection.class_counts)
-        if self._is_sim_mode and self._current_raw_sim_image is not None:
+        if (self._is_sim_mode or self._imported_feed_active) and self._current_raw_sim_image is not None:
             self._current_sim_image = draw_detections_on_qimage(
                 self._current_raw_sim_image,
                 output.boxes,
-                fps_text=f"ONNX · {output.inference_ms:.1f} ms",
             )
-            pixmap = QPixmap.fromImage(self._current_sim_image)
-            scaled = pixmap.scaled(
-                self.sim_frame_label.size(),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
+            self.sim_frame_label.set_static_frame(
+                self._current_raw_sim_image,
+                boxes=output.boxes,
             )
-            self.sim_frame_label.setPixmap(scaled)
+        elif not self._is_sim_mode:
+            self.video_widget.update_detections(output.boxes)
+        self._sync_viewport_overlays()
 
     def _on_realtime_tick(self) -> None:
         if self._session is None:
             return
-        if not self._camera_active() and not self._is_sim_mode:
+        if not self._camera_active() and not self._is_sim_mode and not self._imported_feed_active:
             return
 
         if (
-            self._is_sim_mode
+            (self._is_sim_mode or self._imported_feed_active)
             and self._yolo_engine.is_loaded
             and self._current_raw_sim_image is not None
         ):
             self._yolo_worker.submit_frame(self._current_raw_sim_image, track=True)
             return
 
-        if not self._is_sim_mode:
-            frame = self.video_widget.videoSink().videoFrame()
-            if frame.isValid() and self._yolo_engine.is_loaded:
-                self._yolo_worker.submit_frame(frame.toImage(), track=True)
+        if not self._is_sim_mode and not self._imported_feed_active:
+            raw_cam = self.video_widget.current_raw_frame
+            if raw_cam is not None and not raw_cam.isNull():
+                if self._yolo_engine.is_loaded:
+                    self._yolo_worker.submit_frame(raw_cam, track=True)
+                else:
+                    counts = mock_ai.simulate_frame_counts(self._session.product)
+                    self._latest_frame_counts = dict(counts)
+                    self._apply_realtime_counts(counts)
+                    self.video_widget.update_detections([])
+                    self._sync_viewport_overlays()
+            return
+        if self._imported_feed_active:
             return
         scenario = self.sim_sample_combo.currentData()
-        if scenario == "custom":
-            return
         if scenario == "rotten":
             counts = {"fresh": 17, "bruised": 2, "rotten": 1}
         elif scenario == "bruised":
@@ -821,20 +1246,28 @@ class LiveInspectionPage(QWidget):
         else:
             counts = mock_ai.simulate_frame_counts(self._session.product)
 
+        self._latest_frame_counts = dict(counts)
         self._apply_realtime_counts(counts)
+        self.sim_frame_label.update_detections([])
+        self._sync_viewport_overlays()
 
     # ------------------------------------------------------------------
     # Handlers
     # ------------------------------------------------------------------
 
     def _on_capture(self) -> None:
+        if self._imported_feed_active:
+            raw_frame = self._custom_sim_image
+            if raw_frame is not None and not raw_frame.isNull():
+                self._prompt_save_capture(raw_frame, "imported_image", False, self._custom_original)
+            return
+
         if self._is_sim_mode:
             if self._current_raw_sim_image is None:
                 self._update_sim_frame()
             raw_frame = self._current_raw_sim_image
             if raw_frame is not None:
-                self._capture_evidence(raw_frame, "imported_image", True,
-                                       self._custom_original if self.sim_sample_combo.currentData() == "custom" else None)
+                self._prompt_save_capture(raw_frame, "imported_image", True, None)
             return
 
         if not self._camera_active():
@@ -846,15 +1279,48 @@ class LiveInspectionPage(QWidget):
         self._image_capture.capture()
 
     def _on_image_captured(self, _request_id: int, image: QImage) -> None:
-        self._capture_evidence(image, "camera", False)
+        self._prompt_save_capture(image, "camera", False, None)
+
+    def _prompt_save_capture(
+        self,
+        image: QImage,
+        source: str,
+        demo: bool,
+        original: Optional[tuple[bytes, str]],
+    ) -> None:
+        """Capture Evidence / F5: medium centered box to pick the side, then Save / Cancel."""
+        if self._session is None or image is None or image.isNull():
+            return
+        from agroscan.ui.components.evidence_viewer_dialog import CaptureSaveDialog
+
+        counts: dict[BoxZone, int] = {}
+        for ev in self._evidence:
+            if ev.zone is not None:
+                counts[ev.zone] = counts.get(ev.zone, 0) + 1
+        dialog = CaptureSaveDialog(
+            image,
+            default_zone=self.current_capture_zone(),
+            captured_counts=counts,
+            parent=self.window(),
+        )
+        accepted = dialog.exec() == int(CaptureSaveDialog.DialogCode.Accepted)
+        zone = dialog.selected_zone
+        dialog.deleteLater()
+        if not accepted:
+            return
+        self.set_capture_zone(zone)
+        self._capture_evidence(image, source, demo, original)
 
     def _capture_evidence(self, image: QImage, source: str, demo: bool,
                           original: Optional[tuple[bytes, str]] = None) -> None:
         if self._session is None:
             return
 
-        # T1.6 / D-026 / 3.4.5.1: Hash SHA-256 on raw image bytes and tag box surface zone
+        # T1.6 / D-026 / 3.3.5.6 / 3.4.5.1: Hash SHA-256 on raw image bytes before any overlays
         zone = self.current_capture_zone()
+        batch_no = self._active_batch
+        is_count = self.count_image_check.isChecked()
+        note = self._batch_notes.get(batch_no, "").strip()
         try:
             item = capture_and_save_evidence(
                 raw_image=original[0] if original else image,
@@ -864,10 +1330,20 @@ class LiveInspectionPage(QWidget):
                 is_auto_capture=False,
                 settings=self._settings,
                 zone=zone,
+                batch_no=batch_no,
+                is_count_image=is_count,
+                coverage_note=note,
             )
         except (OSError, ValueError, RuntimeError) as exc:
             self.show_error(f"Could not save original evidence: {exc}")
             return
+
+        superseded_prior = False
+        if is_count:
+            for prev_ev in self._evidence:
+                if max(1, int(prev_ev.batch_no or 1)) == batch_no and prev_ev.is_count_image:
+                    prev_ev.is_count_image = False
+                    superseded_prior = True
 
         item.width_px, item.height_px = image.width(), image.height()
         item.source_kind = source
@@ -881,16 +1357,16 @@ class LiveInspectionPage(QWidget):
                 for box in yolo_out.boxes if box.width > 0 and box.height > 0
             ]
             if yolo_out.detection.total_objects > 0:
-                self._detection = yolo_out.detection
                 display_image = draw_detections_on_qimage(
                     image,
                     yolo_out.boxes,
-                    fps_text=f"ONNX · {yolo_out.inference_ms:.1f} ms",
+                    fps_text=f"B{batch_no} · ONNX {yolo_out.inference_ms:.1f} ms",
                 )
-            else:
-                self._detection = self._fallback_detection() if item.demo_image else yolo_out.detection
+            elif item.demo_image:
+                item.fallback_detection = self._fallback_detection()
         else:
-            self._detection = self._fallback_detection() if item.demo_image else DetectionResult(0, {}, 0.0)
+            if item.demo_image:
+                item.fallback_detection = self._fallback_detection()
 
         self._analysis_token += 1
         self._is_analyzing = False
@@ -899,17 +1375,23 @@ class LiveInspectionPage(QWidget):
         self.btn_deep.setText(tr("live.deep_btn"))
         self._evidence.append(item)
         self._images.append(display_image)
-        self.evidence_strip.add_thumbnail(item, display_image)
+        self._refresh_evidence_strip()
+        self._recompute_aggregated_detection()
+        assert self._detection is not None
+        role_label = "Count Image" if is_count else "Supplementary"
         self._session_audit.append(
             AuditEvent(
-                action=f"Evidence Captured ({zone.value.upper()})",
+                action=f"Evidence Captured (B{batch_no} · {zone.value.upper()} · {role_label})",
                 actor=self._session.inspector,
                 role="Inspector",
                 timestamp=item.captured_at,
                 details=f"SHA-256: {item.sha256[:12]}…" if item.sha256 else "In-memory capture",
             )
         )
+        self.error_label.setVisible(False)
         self._refresh_coverage_ui()
+        self._refresh_batch_ui()
+        self._sync_viewport_overlays()
         self._advance_to_next_uncovered_zone()
 
         low_confidence = self._detection.mean_confidence < self._session.product.min_confidence
@@ -986,6 +1468,17 @@ class LiveInspectionPage(QWidget):
         }
 
     def _on_finish(self) -> None:
+        if not self._evidence:
+            self.show_error("Capture at least one evidence image before finishing.")
+            return
+        empty_batches = [s.batch_no for s in self.batch_summaries if s.total_images == 0]
+        if empty_batches:
+            b_num = empty_batches[0]
+            self.show_error(
+                f"Batch #{b_num} has no captured images yet — capture evidence for Batch #{b_num} "
+                f"or remove the empty batch."
+            )
+            return
         record = self.finalize()
         if record is None:
             self.show_error("Capture at least one evidence image before finishing.")
@@ -1013,13 +1506,22 @@ class LiveInspectionPage(QWidget):
     # ------------------------------------------------------------------
 
     def _set_session_widgets_enabled(self, enabled: bool) -> None:
-        for widget in (self.btn_finish, self.btn_discard, self.next_scan_field):
+        for widget in (
+            self.btn_finish,
+            self.btn_discard,
+            self.next_scan_field,
+            self.batch_combo,
+            self.btn_add_batch,
+            self.btn_remove_batch,
+            self.count_image_check,
+            self.batch_note_field,
+        ):
             widget.setEnabled(enabled)
         self._update_buttons()
 
     def _update_buttons(self) -> None:
         has_session = self._session is not None
-        can_capture = self._camera_active() or self._is_sim_mode
+        can_capture = self._camera_active() or self._is_sim_mode or self._imported_feed_active
         self.btn_import.setEnabled(has_session)
         self.btn_capture.setEnabled(has_session and can_capture)
         self.btn_deep.setEnabled(
@@ -1027,12 +1529,18 @@ class LiveInspectionPage(QWidget):
         )
 
     # ------------------------------------------------------------------
-    # Simulation Feed Handlers & Rendering (D-031)
+    # Simulation & Imported Feed Handlers (D-031)
     # ------------------------------------------------------------------
+
+    def _reset_frame_history(self) -> None:
+        for history in self._frame_history.values():
+            history.clear()
 
     def _on_feed_mode_changed(self, index: int) -> None:
         mode = self.feed_mode_combo.itemData(index)
         self._is_sim_mode = (mode == "simulation")
+        self._imported_feed_active = False
+        self._reset_frame_history()
         self.sim_controls_widget.setVisible(self._is_sim_mode)
         if self._session is not None and self.isVisible():
             self._start_camera()
@@ -1040,25 +1548,22 @@ class LiveInspectionPage(QWidget):
             self._stop_camera()
             self.camera_stack.setCurrentWidget(self._sim_panel)
             self._update_sim_frame()
-            self.camera_label.setText("Feed: Simulation / Demo Mode (D-031)")
+            self.camera_label.setText("Feed: Simulation")
             self._update_buttons()
         else:
             self._stop_camera()
             self.camera_stack.setCurrentWidget(self.video_widget)
             self._update_buttons()
 
-    def _on_sim_sample_changed(self, index: int) -> None:
-        scenario = self.sim_sample_combo.itemData(index)
-        self.btn_load_custom.setVisible(scenario == "custom")
-        if scenario == "custom" and self._custom_sim_image is None:
-            self._on_browse_custom_image()
-        else:
-            self._update_sim_frame()
+    def _on_sim_sample_changed(self, _index: int) -> None:
+        self._imported_feed_active = False
+        self._reset_frame_history()
+        self._update_sim_frame()
 
-    def _select_original(self) -> Optional[tuple[QImage, bytes, str]]:
+    def _select_original_with_path(self) -> Optional[tuple[QImage, bytes, str, str]]:
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "Select Inspection Sample Image",
+            "Select Inspection Image",
             "",
             "Images (*.png *.jpg *.jpeg *.bmp *.webp)",
         )
@@ -1077,33 +1582,47 @@ class LiveInspectionPage(QWidget):
         except (OSError, ValueError) as exc:
             self.show_error(str(exc))
             return None
-        return image, data, fmt
+        return image, data, fmt, path
 
     def _import_original(self) -> None:
-        if self._session is not None:
-            result = self._select_original()
-            if result:
-                image, data, fmt = result
-                self._capture_evidence(image, "imported_image", False, (data, fmt))
+        """Pick an image file, preview over dimmed backdrop (OK/Cancel), then load onto main feed."""
+        if self._session is None:
+            return
+        selected = self._select_original_with_path()
+        if selected is None:
+            return
+        image, data, fmt, file_path = selected
 
-    def _on_browse_custom_image(self) -> None:
-        result = self._select_original()
-        self._custom_sim_image = None
-        self._custom_original = None
-        if result:
-            self._custom_sim_image, data, fmt = result
-            self._custom_original = (data, fmt)
+        from agroscan.ui.components.evidence_viewer_dialog import ImportPreviewDialog
+
+        preview = ImportPreviewDialog(image, file_path=file_path, parent=self.window())
+        accepted = preview.exec() == int(ImportPreviewDialog.DialogCode.Accepted)
+        preview.deleteLater()
+        if not accepted:
+            return
+
+        self._stop_camera()
+        self._reset_frame_history()
+        self._custom_sim_image = image
+        self._custom_original = (data, fmt)
+        self._imported_feed_active = True
+        self._imported_file_name = Path(file_path).name
+        self.error_label.setVisible(False)
+        self.camera_stack.setCurrentWidget(self._sim_panel)
+        self.camera_label.setText(f"Imported: {self._imported_file_name}")
         self._update_sim_frame()
+        self._realtime_timer.start()
+        self._update_buttons()
 
     def _update_sim_frame(self) -> None:
-        scenario = self.sim_sample_combo.currentData() or "fresh"
-        if scenario == "custom":
-            if self._custom_sim_image is None:
+        if self._imported_feed_active:
+            if self._custom_sim_image is None or self._custom_sim_image.isNull():
                 self._current_raw_sim_image = self._current_sim_image = None
                 self.sim_frame_label.clear()
                 return
             raw_img = self._custom_sim_image
         else:
+            scenario = self.sim_sample_combo.currentData() or "fresh"
             raw_img = self._render_raw_sim_image(scenario)
         self._current_raw_sim_image = raw_img
 
@@ -1112,19 +1631,17 @@ class LiveInspectionPage(QWidget):
             self._current_sim_image = draw_detections_on_qimage(
                 raw_img,
                 yolo_out.boxes,
-                fps_text=f"ONNX · {yolo_out.inference_ms:.1f} ms",
             )
+            self._latest_frame_counts = dict(yolo_out.detection.class_counts)
             self._apply_realtime_counts(yolo_out.detection.class_counts)
+            self.sim_frame_label.set_static_frame(
+                raw_img,
+                boxes=yolo_out.boxes,
+            )
         else:
             self._current_sim_image = raw_img
-
-        pixmap = QPixmap.fromImage(self._current_sim_image)
-        scaled = pixmap.scaled(
-            self.sim_frame_label.size(),
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        self.sim_frame_label.setPixmap(scaled)
+            self.sim_frame_label.set_static_frame(raw_img, boxes=())
+        self._sync_viewport_overlays()
 
     def _render_raw_sim_image(self, scenario: str) -> QImage:
         """Render an unannotated synthetic fruit crate image BEFORE bounding boxes (T1.6)."""
@@ -1173,13 +1690,22 @@ class LiveInspectionPage(QWidget):
         painter.setPen(Qt.PenStyle.NoPen)
         for (cx, cy), cls_label in zip(centers, labels):
             if cls_label == "rotten":
-                fill_color = QColor(240, 35, 40)
+                # Desaturated dark necrotic brown-red decay (S ~ 115, V ~ 72) with rot core
+                painter.setBrush(QColor(72, 42, 38))
+                painter.drawRoundedRect(cx - 20, cy - 20, 40, 40, 8, 8)
+                painter.setBrush(QColor(44, 26, 24))
+                painter.drawEllipse(cx - 10, cy - 10, 20, 20)
             elif cls_label == "bruised":
-                fill_color = QColor(245, 165, 15)
+                # Desaturated dull oxidized brown skin (S ~ 132, V ~ 128) with darker bruise spot
+                painter.setBrush(QColor(128, 98, 60))
+                painter.drawRoundedRect(cx - 20, cy - 20, 40, 40, 8, 8)
+                painter.setBrush(QColor(94, 70, 42))
+                painter.drawEllipse(cx - 9, cy - 8, 18, 16)
             else:
-                fill_color = QColor(20, 220, 90)
-            painter.setBrush(fill_color)
-            painter.drawRoundedRect(cx - 20, cy - 20, 40, 40, 8, 8)
+                # Vibrant healthy produce (bright red for apple_fresh, golden-green otherwise)
+                fill_color = QColor(232, 48, 54) if scenario == "apple_fresh" else QColor(32, 216, 92)
+                painter.setBrush(fill_color)
+                painter.drawRoundedRect(cx - 20, cy - 20, 40, 40, 8, 8)
 
         painter.setPen(QColor(100, 116, 139))
         painter.setFont(QFont("Inter", 9))
@@ -1206,3 +1732,4 @@ class LiveInspectionPage(QWidget):
     def hideEvent(self, event) -> None:  # noqa: N802 — Qt override
         self._stop_camera()   # Giải phóng camera khi rời trang
         super().hideEvent(event)
+

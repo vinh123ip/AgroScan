@@ -265,8 +265,16 @@ class RecordDetailWidget(QWidget):
         self.reasons_label.setText("\n".join(f"•  {r}" for r in assessment.reasons))
 
         detection = record.detection
+        active_batches = [b for b in record.batches if b.total_images > 0]
+        if len(active_batches) > 1:
+            per_batch_txt = ", ".join(f"B{b.batch_no}: {b.total_objects}" for b in active_batches)
+            batch_part = f" across {len(active_batches)} batches ({per_batch_txt})"
+        elif len(active_batches) == 1:
+            batch_part = " (1 batch)"
+        else:
+            batch_part = ""
         self.detection_summary.setText(
-            f"{detection.total_objects} objects  ·  mean confidence "
+            f"{detection.total_objects} objects{batch_part}  ·  mean confidence "
             f"{fmt_percent(detection.mean_confidence)}"
         )
         criteria = {c.defect_class: c for c in session.product.criteria}

@@ -455,14 +455,20 @@ class PostgresRepository:
             """, (list(orders),))
             rows = cur.fetchall()
             cur.execute("""
-                SELECT id, coalesce(captured_at,received_at), object_key, sha256,
-                       width_px, height_px, source_kind, usage_context
-                FROM agroscan.inspection_images WHERE id=ANY(%s)
+                SELECT im.id, coalesce(im.captured_at,im.received_at), im.object_key, im.sha256,
+                       im.width_px, im.height_px, im.source_kind, im.usage_context,
+                       g.batch_no, im.is_count_image, coalesce(g.coverage_note, '')
+                FROM agroscan.inspection_images im
+                JOIN agroscan.inspection_batches g ON g.id=im.batch_id
+                WHERE im.id=ANY(%s)
             """, ([image for row in rows for image in (row[12] or [])],))
             images = {
-                image_id: EvidenceImage(_local(ts), False, key, digest, width, height,
-                                        source, context == "demo")
-                for image_id, ts, key, digest, width, height, source, context in cur.fetchall()
+                image_id: EvidenceImage(
+                    _local(ts), False, key, digest, width, height,
+                    source, context == "demo",
+                    batch_no=batch_no, is_count_image=bool(is_count), coverage_note=cov_note,
+                )
+                for image_id, ts, key, digest, width, height, source, context, batch_no, is_count, cov_note in cur.fetchall()
             }
             cur.execute("""
                 SELECT a.target_key,a.id,a.occurred_at,a.action,u.login,u.role,u.can_review,
@@ -579,61 +585,94 @@ class PostgresRepository:
                 raise ValueError("The assigned profile needs a configured detector.")
         return InspectionSession(f"RUN-{uuid4().hex}", box_code, order, inspector, station)
 
+    @staticmethod
+    def _group_evidence_batches(items: list[EvidenceImage]) -> list[tuple[int, list[EvidenceImage], EvidenceImage]]:
+        by_batch: dict[int, list[EvidenceImage]] = defaultdict(list)
+        for item in items:
+            by_batch[max(1, int(getattr(item, "batch_no", 1) or 1))].append(item)
+        grouped: list[tuple[int, list[EvidenceImage], EvidenceImage]] = []
+        for seq_no, orig_no in enumerate(sorted(by_batch), start=1):
+            batch_items = by_batch[orig_no]
+            explicit = [im for im in batch_items if getattr(im, "is_count_image", False)]
+            count_img = explicit[-1] if explicit else batch_items[-1]
+            grouped.append((seq_no, batch_items, count_img))
+        return grouped
+
     def _insert_batch_evidence(self, cur, inspection_id, items, scope, model, product, operation):
-        cur.execute("""
-            INSERT INTO agroscan.inspection_batches (inspection_id,batch_no)
-            VALUES (%s,1) RETURNING id
-        """, (inspection_id,))
-        batch = cur.fetchone()[0]
-        for index, image in enumerate(items):
-            count_image = index == len(items) - 1
+        grouped = self._group_evidence_batches(items)
+        batch_ids: list[int] = []
+        total_classes: Counter = Counter()
+        weighted_conf_sum = 0.0
+        total_units = 0
+
+        for seq_no, batch_items, count in grouped:
+            cov_note = next((im.coverage_note for im in reversed(batch_items) if im.coverage_note), None)
             cur.execute("""
-                INSERT INTO agroscan.inspection_images
-                    (batch_id,is_count_image,object_key,sha256,width_px,height_px,captured_at,
-                     source_kind,usage_context)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
-            """, (batch, count_image, image.relative_path, image.sha256, image.width_px,
-                  image.height_px, image.captured_at.astimezone(), image.source_kind, scope))
-            image_id = cur.fetchone()[0]
-        count = items[-1]
-        trusted = count.model_file == model and bool(model)
-        classes = Counter(unit.label for unit in count.units)
-        confidence = sum(unit.confidence for unit in count.units) / len(count.units)
-        cur.execute("""
-            INSERT INTO agroscan.audit_logs (action,target_type,target_key,details)
-            VALUES ('inference_result','image',%s,%s)
-        """, (str(image_id), Json({
-            "inspection_id": inspection_id, "execution_id": f"{operation}-detector",
-            "image_sha256": count.sha256, "stage": "detector", "model_version": count.model_file,
-            "prompt_version": None, "predicted_label": None, "route": "workstation_onnx",
-            "explanation_en": "Object detector executed on the count image.",
-            "confidence": confidence, "ocr": {"readability": "not_applicable"},
-            "schema_version": "1", "validation": "valid", "error": None,
-        })))
-        observations = []
-        for index, unit in enumerate(count.units, 1):
-            findings = []
-            for rule in product.criteria:
-                if trusted and unit.confidence >= product.min_confidence and unit.label == rule.defect_class:
-                    assessment = "present"
-                else:
-                    assessment = "uncertain"
-                findings.append({
-                    "code": rule.defect_class, "assessment": assessment,
-                    "detail": f"Detector class: {unit.label}, confidence: {unit.confidence:.3f}.",
-                })
-            warning = "red" if any(f["assessment"] == "present" for f in findings) else "yellow"
-            if not product.criteria:
-                warning = "green"
-            observations.append((
-                batch, image_id, index, unit.x, unit.y, unit.width, unit.height, Json(findings), warning,
-            ))
-        cur.executemany("""
-            INSERT INTO agroscan.observed_products
-                (batch_id,count_image_id,unit_no,x,y,width,height,ai_findings,warning)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
-        """, observations)
-        return batch, classes, confidence
+                INSERT INTO agroscan.inspection_batches (inspection_id,batch_no,coverage_note)
+                VALUES (%s,%s,%s) RETURNING id
+            """, (inspection_id, seq_no, cov_note))
+            batch = cur.fetchone()[0]
+            batch_ids.append(batch)
+
+            count_image_id = None
+            for image in batch_items:
+                is_cnt = image is count
+                cur.execute("""
+                    INSERT INTO agroscan.inspection_images
+                        (batch_id,is_count_image,object_key,sha256,width_px,height_px,captured_at,
+                         source_kind,usage_context)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
+                """, (batch, is_cnt, image.relative_path, image.sha256, image.width_px,
+                      image.height_px, image.captured_at.astimezone(), image.source_kind, scope))
+                image_id = cur.fetchone()[0]
+                if is_cnt:
+                    count_image_id = image_id
+
+            trusted = count.model_file == model and bool(model)
+            batch_classes = Counter(unit.label for unit in count.units)
+            batch_conf = sum(unit.confidence for unit in count.units) / len(count.units)
+            total_classes.update(batch_classes)
+            weighted_conf_sum += sum(unit.confidence for unit in count.units)
+            total_units += len(count.units)
+
+            exec_id = f"{operation}-detector" if len(grouped) == 1 else f"{operation}-detector-b{seq_no}"
+            cur.execute("""
+                INSERT INTO agroscan.audit_logs (action,target_type,target_key,details)
+                VALUES ('inference_result','image',%s,%s)
+            """, (str(count_image_id), Json({
+                "inspection_id": inspection_id, "execution_id": exec_id,
+                "image_sha256": count.sha256, "stage": "detector", "model_version": count.model_file,
+                "prompt_version": None, "predicted_label": None, "route": "workstation_onnx",
+                "explanation_en": "Object detector executed on the count image.",
+                "confidence": batch_conf, "ocr": {"readability": "not_applicable"},
+                "schema_version": "1", "validation": "valid", "error": None,
+            })))
+            observations = []
+            for index, unit in enumerate(count.units, 1):
+                findings = []
+                for rule in product.criteria:
+                    if trusted and unit.confidence >= product.min_confidence and unit.label == rule.defect_class:
+                        assessment = "present"
+                    else:
+                        assessment = "uncertain"
+                    findings.append({
+                        "code": rule.defect_class, "assessment": assessment,
+                        "detail": f"Detector class: {unit.label}, confidence: {unit.confidence:.3f}.",
+                    })
+                warning = "red" if any(f["assessment"] == "present" for f in findings) else "yellow"
+                if not product.criteria:
+                    warning = "green"
+                observations.append((
+                    batch, count_image_id, index, unit.x, unit.y, unit.width, unit.height, Json(findings), warning,
+                ))
+            cur.executemany("""
+                INSERT INTO agroscan.observed_products
+                    (batch_id,count_image_id,unit_no,x,y,width,height,ai_findings,warning)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            """, observations)
+
+        mean_conf = (weighted_conf_sum / total_units) if total_units else 0.0
+        return sorted(batch_ids), dict(total_classes), mean_conf, total_units
 
     @staticmethod
     def _machine_result(cur, inspection_id, classes, confidence, denominator, too_few):
@@ -665,7 +704,8 @@ class PostgresRepository:
         items, session = record.evidence, record.session
         if session.status == SessionStatus.PENDING_REVIEW:
             return
-        if not coverage_confirmed or not items or not items[-1].units:
+        grouped = self._group_evidence_batches(items) if items else []
+        if not coverage_confirmed or not grouped or any(not c.units for _, _, c in grouped):
             raise ValueError("Confirm whole-box coverage and capture a count image with detected objects.")
         if any(image.width_px <= 0 or image.height_px <= 0 or not verify_evidence_integrity(image)
                for image in items):
@@ -688,10 +728,10 @@ class PostgresRepository:
                     raise ValueError("The current sample already has an open or resolved inspection.")
                 expected_model = config.get("workstation_detector", {}).get("model_file")
                 if not demo and (any(image.demo_image for image in items) or not expected_model
-                                 or items[-1].model_file != expected_model):
+                                 or any(c.model_file != expected_model for _, _, c in grouped)):
                     raise ValueError("Operational inspections require original evidence and the assigned detector.")
-                detector = items[-1].model_file
-                if not detector:
+                detector = grouped[-1][2].model_file
+                if any(not c.model_file for _, _, c in grouped):
                     raise ValueError("A real detector execution is required on the count image.")
                 checkpoint = {
                     "phase": "submitted", "operation_id": session.session_id,
@@ -705,11 +745,10 @@ class PostgresRepository:
                 """, (selection, previous, actor, (attempt_no or 0) + 1, session.station,
                       Json({"detector": detector, "evaluation": "workstation-v1.2"}), Json(checkpoint)))
                 inspection_id = cur.fetchone()[0]
-                batch, classes, confidence = self._insert_batch_evidence(
+                batch_ids, classes, confidence, denominator = self._insert_batch_evidence(
                     cur, inspection_id, items, "demo" if demo else "operational", expected_model,
                     session.product, session.session_id,
                 )
-                denominator = len(items[-1].units)
                 result = self._machine_result(
                     cur, inspection_id, classes, confidence, denominator,
                     denominator < session.product.min_objects,
@@ -718,7 +757,7 @@ class PostgresRepository:
                 submitted = cur.fetchone()[0]
                 coverage = {
                     "confirmed": True, "inspector_id": actor, "confirmed_at": submitted.isoformat(),
-                    "batch_ids": [batch],
+                    "batch_ids": batch_ids,
                 }
                 cur.execute("""
                     UPDATE agroscan.inspections

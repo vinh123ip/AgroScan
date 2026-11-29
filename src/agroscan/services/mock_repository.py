@@ -224,6 +224,14 @@ class MockRepository:
         box_code = BoxCode.parse(text)
         order = self.orders.get(box_code.order_code)
         if order is None:
+            needle = box_code.order_code.upper()
+            order = next(
+                (o for k, o in self.orders.items() if k.upper() == needle or o.order_code.upper() == needle),
+                None,
+            )
+            if order is not None and order.order_code != box_code.order_code:
+                box_code = BoxCode(order.order_code, box_code.box_number, box_code.total_boxes)
+        if order is None:
             raise ValueError(f"Order {box_code.order_code} was not found.")
         if order.total_boxes != box_code.total_boxes:
             raise ValueError(
@@ -742,10 +750,12 @@ class MockRepository:
         now = datetime.now()
         banana, apple, mango = self.products
         for code, product, supplier, boxes, qty, days_ago in [
-            ("DH00121", banana, "Green Valley Farm",    10, 240, 6),
-            ("DH00122", apple,  "Da Lat Orchard Co.",    6, 150, 4),
-            ("DH00123", banana, "Mekong Fresh Supply",  10, 250, 1),
-            ("DH00124", mango,  "Cam Ranh Mango Coop",   8, 180, 0),
+            ("DH00121", banana, "Green Valley Farm",     10, 240, 6),
+            ("DH00122", apple,  "Da Lat Orchard Co.",     6, 150, 4),
+            ("DH00123", banana, "Mekong Fresh Supply",   10, 250, 1),
+            ("DH00124", mango,  "Cam Ranh Mango Coop",    8, 180, 0),
+            ("DH101",   banana, "Highland Organic Farm",  8, 192, 2),
+            ("DH102",   apple,  "Phu Yen Fresh Fruit",    6, 144, 0),
         ]:
             self.orders[code] = Order(code, product, supplier, boxes, qty, now - timedelta(days=days_ago))
 

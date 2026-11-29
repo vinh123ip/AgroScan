@@ -1137,3 +1137,211 @@ QScrollBar::sub-page:horizontal {
     font-size: 13px;
     font-weight: 600;
 }
+
+/* Clickable side pills (Top / Left / Right / Bottom / Inner) */
+#CoveragePill:hover { border: 1px solid #2563EB; color: #1D4ED8; }
+#CoveragePill[active="true"] {
+    background-color: #DBEAFE;
+    color: #1D4ED8;
+    border: 2px solid #2563EB;
+}
+
+/* ====================================================
+   ORDER INTAKE PAGE (Order-first workflow)
+   ==================================================== */
+#IntakeSearchLabel, #IntakeQrLabel {
+    font-size: 15px;
+    font-weight: 700;
+    color: #0F172A;
+}
+#IntakeVertSep {
+    background-color: #CBD5E1;
+    max-width: 1px;
+    min-width: 1px;
+    border: none;
+}
+#OrderCubeBadge {
+    background-color: #EFF6FF;
+    border: 1px solid #DBEAFE;
+    border-radius: 12px;
+}
+#OrderHeadingTitle {
+    font-size: 22px;
+    font-weight: 800;
+    color: #0F172A;
+}
+#OrderSubMeta {
+    font-size: 14px;
+    font-weight: 500;
+    color: #64748B;
+}
+#OrderLotSummary {
+    font-size: 17px;
+    font-weight: 800;
+    color: #0F172A;
+}
+#OrderDetailsDrawer {
+    background-color: #F8FAFC;
+    border: 1px solid #E2E8F0;
+    border-radius: 10px;
+}
+#BoxQrScanBar {
+    background-color: #EFF6FF;
+    border: 1px solid #DBEAFE;
+    border-radius: 12px;
+}
+#BoxQrScanInput {
+    background-color: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    border-radius: 8px;
+    color: #0F172A;
+    font-size: 14px;
+    font-weight: 500;
+    padding: 9px 14px;
+}
+#BoxQrScanInput:focus {
+    border: 1.5px solid #2563EB;
+}
+#BoxListContainer {
+    background-color: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-radius: 10px;
+}
+#BoxListHeader {
+    background-color: #F8FAFC;
+    border-bottom: 1px solid #E2E8F0;
+    border-top-left-radius: 9px;
+    border-top-right-radius: 9px;
+}
+#BoxColHeader {
+    font-size: 13px;
+    font-weight: 700;
+    color: #334155;
+}
+#BoxRowFrame {
+    background-color: transparent;
+    border-bottom: 1px solid #F1F5F9;
+}
+#BoxRowFrame[active="true"] {
+    background-color: #EFF6FF;
+    border-bottom: 1px solid #DBEAFE;
+}
+#BoxCodeText {
+    font-size: 15px;
+    font-weight: 800;
+    color: #0F172A;
+}
+#BoxChevron {
+    font-size: 15px;
+    font-weight: 700;
+    color: #475569;
+}
+#BoxStatusPill {
+    font-size: 12px;
+    font-weight: 700;
+    padding: 5px 14px;
+    border-radius: 13px;
+}
+#BoxStatusPill[state="in_progress"] {
+    background-color: #DBEAFE;
+    color: #1D4ED8;
+}
+#BoxStatusPill[state="uninspected"] {
+    background-color: #F1F5F9;
+    color: #475569;
+}
+#BoxStatusPill[state="passed"] {
+    background-color: #DCFCE7;
+    color: #15803D;
+}
+#BoxStatusPill[state="failed"] {
+    background-color: #FEE2E2;
+    color: #B91C1C;
+}
+#BoxStatusPill[state="pending"] {
+    background-color: #FEF3C7;
+    color: #B45309;
+}
+#BoxStatusPill[state="reinspect"] {
+    background-color: #EDE9FE;
+    color: #6D28D9;
+}
+#BoxSubCard {
+    background-color: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-radius: 8px;
+}
+#BoxSubKey {
+    font-size: 13px;
+    font-weight: 500;
+    color: #64748B;
+}
+#BoxSubVal {
+    font-size: 13px;
+    font-weight: 700;
+    color: #0F172A;
+}
+#ShowMoreBoxesButton {
+    background: transparent;
+    border: none;
+    color: #334155;
+    font-size: 14px;
+    font-weight: 600;
+    padding: 6px 14px;
+}
+#ShowMoreBoxesButton:hover {
+    color: #2563EB;
+}
+#BoxRowFrame[selected="true"] {
+    background-color: #F0F9FF;
+}
+#BoxScannedPill {
+    font-size: 11px;
+    font-weight: 700;
+    color: #0369A1;
+    background-color: #E0F2FE;
+    border: 1px solid #7DD3FC;
+    border-radius: 10px;
+    padding: 2px 8px;
+}
+#HeadSmartPopup {
+    background-color: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    border-radius: 10px;
+}
+#HeadSmartHeader {
+    font-size: 11px;
+    font-weight: 700;
+    color: #64748B;
+    background-color: #F8FAFC;
+    border-bottom: 1px solid #E2E8F0;
+    border-top-left-radius: 9px;
+    border-top-right-radius: 9px;
+    padding: 6px 12px;
+}
+#HeadSmartRow {
+    background-color: transparent;
+    border: none;
+    border-bottom: 1px solid #F1F5F9;
+}
+#HeadSmartRow[selected="true"], #HeadSmartRow:hover {
+    background-color: #EFF6FF;
+}
+#HeadSmartCode {
+    font-size: 14px;
+    font-weight: 800;
+    color: #1D4ED8;
+}
+#HeadSmartMeta {
+    font-size: 13px;
+    font-weight: 500;
+    color: #475569;
+}
+#HeadSmartBoxesBadge {
+    font-size: 12px;
+    font-weight: 700;
+    color: #334155;
+    background-color: #F1F5F9;
+    border-radius: 8px;
+    padding: 2px 8px;
+}
