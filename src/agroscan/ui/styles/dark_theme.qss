@@ -70,6 +70,61 @@ QMainWindow {
     letter-spacing: 1.2px;
 }
 
+#SidebarAccountButton {
+    background-color: #1E293B;
+    border: 1px solid #334155;
+    border-radius: 10px;
+    text-align: left;
+}
+#SidebarAccountButton:hover {
+    background-color: #273449;
+    border: 1px solid #475569;
+}
+#Sidebar #SidebarAccountAvatar {
+    background-color: #EA580C;
+    color: #FFFFFF;
+    font-size: 12px;
+    font-weight: 800;
+    border-radius: 17px;
+}
+#Sidebar #SidebarAccountTitle {
+    color: #F8FAFC;
+    font-size: 13px;
+    font-weight: 700;
+    background-color: transparent;
+}
+#Sidebar #SidebarAccountUser {
+    color: #94A3B8;
+    font-size: 11px;
+    font-weight: 500;
+    background-color: transparent;
+}
+#Sidebar #SidebarAccountChevron {
+    color: #94A3B8;
+    font-size: 13px;
+    font-weight: 700;
+    background-color: transparent;
+}
+
+QMenu#AccountMenu {
+    background-color: #1E293B;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 6px;
+    color: #F8FAFC;
+}
+QMenu#AccountMenu::item {
+    padding: 9px 14px;
+    border-radius: 6px;
+    color: #F87171;
+    font-size: 13px;
+    font-weight: 600;
+}
+QMenu#AccountMenu::item:selected {
+    background-color: rgba(248, 113, 113, 0.14);
+    color: #FCA5A5;
+}
+
 /* ====================================================
    HEADER & CONTENT
    ==================================================== */
@@ -96,6 +151,28 @@ QMainWindow {
     background-color: #1E293B;
     padding: 8px 20px;
     border-radius: 16px;
+}
+
+#NotificationButton {
+    background-color: #1E293B;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 0px;
+}
+#NotificationButton:hover {
+    background-color: #273449;
+    border: 1px solid #38BDF8;
+}
+
+#LocationTimeLabel,
+#DateLabel {
+    font-size: 13px;
+    font-weight: 600;
+    color: #CBD5E1;
+    background-color: #1E293B;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 7px 12px;
 }
 
 /* ====================================================
@@ -383,13 +460,14 @@ QMainWindow {
    ==================================================== */
 
 #Navigation::item:disabled {
-    height: 30px;
-    color: #475569;
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 1.4px;
-    padding-left: 8px;
-    margin-bottom: 0px;
+    height: 36px;
+    color: #F8FAFC;
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: 0.8px;
+    padding-left: 4px;
+    padding-bottom: 4px;
+    margin-bottom: 2px;
     background-color: transparent;
 }
 

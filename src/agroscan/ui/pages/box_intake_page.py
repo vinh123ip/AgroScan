@@ -110,6 +110,7 @@ class BoxIntakePage(ScrollPage):
             "Box Intake",
             "Scan the QR label on the box or search by order code to review declared "
             "category, lot size, and quality criteria before opening an inspection session.",
+            is_mock=False,
         ))
 
         # Active session banner (step 12: unfinished session remains tracked)

@@ -58,7 +58,7 @@ class PageHeader(QWidget):
         self,
         title: str,
         subtitle: str,
-        is_mock: bool = True,
+        is_mock: bool = False,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)

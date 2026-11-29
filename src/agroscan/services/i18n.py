@@ -38,7 +38,10 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "header.session_active": {"en": "●  SESSION ACTIVE", "vi": "●  PHIÊN HOẠT ĐỘNG"},
     "header.session_expired": {"en": "✖  SESSION EXPIRED", "vi": "✖  PHIÊN HẾT HẠN"},
     "header.logout": {"en": "Logout", "vi": "Đăng xuất"},
+    "header.notifications_tooltip": {"en": "Notifications", "vi": "Thông báo"},
     "header.language_tooltip": {"en": "Switch display language (English / Vietnamese)", "vi": "Chuyển ngôn ngữ hiển thị (Tiếng Anh / Tiếng Việt)"},
+    "sidebar.account": {"en": "Account", "vi": "Tài khoản"},
+    "sidebar.account_tooltip": {"en": "Account options", "vi": "Tùy chọn tài khoản"},
 
     # Domain Enum Labels
     "status.In Progress": {"en": "In Progress", "vi": "Đang kiểm định"},
