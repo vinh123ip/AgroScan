@@ -1345,3 +1345,31 @@ QScrollBar::sub-page:horizontal {
     border-radius: 8px;
     padding: 2px 8px;
 }
+
+/* ====================================================
+   TRENDS, PROGRESS & QUALITY ANALYTICS CHARTS (3.5.5.2)
+   ==================================================== */
+#ChartPillGroup {
+    background-color: #F1F5F9;
+    border: 1px solid #E2E8F0;
+    border-radius: 8px;
+}
+#ChartPillButton {
+    background-color: transparent;
+    color: #475569;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 3px 10px;
+    min-height: 20px;
+}
+#ChartPillButton:hover {
+    color: #0F172A;
+    background-color: #E2E8F0;
+}
+#ChartPillButton[active="true"] {
+    background-color: #FFFFFF;
+    color: #2563EB;
+    border: 1px solid #CBD5E1;
+}

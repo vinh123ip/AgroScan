@@ -306,6 +306,134 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.save": {"en": "Save Settings", "vi": "Lưu cài đặt"},
     "settings.revert": {"en": "Revert", "vi": "Hoàn tác"},
     "settings.test_all": {"en": "Test All", "vi": "Kiểm tra tất cả"},
+
+    # Trends, Progress & Quality Charts (3.5.5.2)
+    "dashboard.trend_chart_section": {
+        "en": "7-Day Inspection Trends",
+        "vi": "Xu hướng Kiểm định 7 Ngày Gần đây",
+    },
+    "dashboard.progress_chart_section": {
+        "en": "Order Sampling Progress",
+        "vi": "Tiến độ Lấy mẫu theo Đơn hàng",
+    },
+    "chart.legend.passed": {"en": "Passed", "vi": "Đạt"},
+    "chart.legend.failed": {"en": "Failed", "vi": "Lỗi"},
+    "chart.legend.pending": {"en": "Pending", "vi": "Chờ duyệt"},
+    "chart.legend.reinspect": {"en": "Re-inspect", "vi": "Kiểm lại"},
+    "chart.legend.draft": {"en": "Draft", "vi": "Đang kiểm"},
+    "chart.legend.remaining": {"en": "Remaining", "vi": "Chưa kiểm"},
+    "chart.legend.total": {"en": "3D Avg", "vi": "TB 3 ngày"},
+    "chart.tooltip.total": {"en": "Total", "vi": "Tổng"},
+    "chart.empty.trends": {
+        "en": "No inspection sessions recorded in this period.",
+        "vi": "Chưa có phiên kiểm định nào trong giai đoạn này.",
+    },
+    "chart.empty.progress": {
+        "en": "No orders or lots match the current filter.",
+        "vi": "Không có đơn hàng hoặc lô nào khớp bộ lọc.",
+    },
+    "chart.empty.quality": {
+        "en": "No inspection data available for this selection.",
+        "vi": "Chưa có dữ liệu chất lượng cho bộ lọc hiện tại.",
+    },
+    "chart.trend.summary": {
+        "en": "{total} sessions · {days} active day(s)",
+        "vi": "{total} phiên · {days} ngày phát sinh",
+    },
+    "chart.progress.summary": {
+        "en": "{done}/{total} slots reviewed ({pct}%)",
+        "vi": "Đã duyệt {done}/{total} mẫu ({pct}%)",
+    },
+    "chart.progress.unlocked": {"en": "Unlocked (N={n})", "vi": "Chưa khóa (N={n})"},
+    "chart.progress.more": {
+        "en": "Showing top {shown} of {total} — see table below for full list",
+        "vi": "Hiển thị {shown}/{total} lô tiêu biểu — xem đầy đủ ở bảng bên dưới",
+    },
+    "chart.quality.pass_rate": {"en": "PASS RATE", "vi": "TỶ LỆ ĐẠT"},
+    "chart.quality.units": {"en": "UNITS", "vi": "VẬT THỂ"},
+    "chart.quality.slots": {"en": "SLOTS", "vi": "MẪU LÔ"},
+    "chart.quality.mode_outcomes": {"en": "Outcomes", "vi": "Kết quả duyệt"},
+    "chart.quality.mode_defects": {"en": "Unit Defects", "vi": "Phân lớp quả"},
+    "chart.quality.other": {"en": "Other", "vi": "Khác"},
+    "chart.tooltip.date": {"en": "Date", "vi": "Ngày"},
+    "chart.tooltip.pass_rate": {"en": "Pass rate", "vi": "Tỷ lệ đạt"},
+    "chart.tooltip.supplier": {"en": "Supplier", "vi": "Nhà cung cấp"},
+    "chart.tooltip.sample_plan": {"en": "Sample / Declared", "vi": "Mẫu / Khai báo"},
+    "chart.tooltip.completion": {"en": "Completion", "vi": "Hoàn thành"},
+    "chart.tooltip.signed_decision": {"en": "Signed decision", "vi": "Kết luận ký số"},
+    "chart.tooltip.share": {"en": "Share", "vi": "Tỷ trọng"},
+    "chart.class.fresh": {"en": "Fresh", "vi": "Tươi đạt"},
+    "chart.class.clear": {"en": "Clear", "vi": "Đạt chuẩn"},
+    "chart.class.bruised": {"en": "Bruised", "vi": "Dập xước"},
+    "chart.class.rotten": {"en": "Rotten", "vi": "Thối hỏng"},
+    "chart.class.damaged": {"en": "Damaged", "vi": "Hư hại"},
+    "chart.class.visible_damage": {"en": "Visible Damage", "vi": "Lỗi bề mặt"},
+    "chart.class.uncertain": {"en": "Uncertain", "vi": "Chưa rõ"},
+    "chart.class.foreign_material": {"en": "Foreign Material", "vi": "Tạp chất"},
+
+    # Reports & Analytics Page
+    "reports.title": {"en": "Reports & Analytics", "vi": "Báo cáo & Phân tích"},
+    "reports.subtitle": {
+        "en": "Database Design v1.2 lot sampling progress, 15-table record inventory, daily outcomes, and PDF/Excel exports.",
+        "vi": "Tiến độ lấy mẫu lô hàng Database v1.2, kiểm kê 15 bảng dữ liệu, xu hướng theo ngày và xuất PDF/Excel.",
+    },
+    "reports.filter_card": {"en": "Filter & Export Controls", "vi": "Bộ lọc & Xuất Báo cáo"},
+    "reports.product_label": {"en": "Product:", "vi": "Sản phẩm:"},
+    "reports.from_label": {"en": "From:", "vi": "Từ ngày:"},
+    "reports.to_label": {"en": "To:", "vi": "Đến ngày:"},
+    "reports.all_products": {"en": "All Products", "vi": "Tất cả sản phẩm"},
+    "reports.apply_filter": {"en": "Apply Filter", "vi": "Áp dụng lọc"},
+    "reports.export_excel": {"en": "📊  Export Excel (.xlsx)", "vi": "📊  Xuất Excel (.xlsx)"},
+    "reports.export_pdf": {"en": "📄  Export PDF", "vi": "📄  Xuất PDF"},
+    "reports.scope_summary": {
+        "en": "{backend}  ·  {tables} base tables & {views} views  ·  Excel exports 9 sheets, PDF exports 6 sections",
+        "vi": "{backend}  ·  {tables} bảng cơ sở & {views} view  ·  Xuất Excel 9 sheet, PDF 6 phần",
+    },
+    "reports.kpi.lots": {"en": "LOTS & ORDERS", "vi": "LÔ & ĐƠN HÀNG"},
+    "reports.kpi.lots_sub": {
+        "en": "{locked} locked plans · {signed} signed",
+        "vi": "{locked} kế hoạch khóa · {signed} đã ký",
+    },
+    "reports.kpi.slots": {"en": "ACTIVE SAMPLE SLOTS", "vi": "MẪU KIỂM ĐỊNH HIỆU LỰC"},
+    "reports.kpi.slots_sub": {
+        "en": "{passed} passed · {failed} failed · {pending} pending",
+        "vi": "{passed} đạt · {failed} lỗi · {pending} chờ duyệt",
+    },
+    "reports.kpi.attempts": {"en": "INSPECTION ATTEMPTS", "vi": "LƯỢT KIỂM ĐỊNH"},
+    "reports.kpi.attempts_sub": {
+        "en": "{reviewed} reviewed · {reinspect} re-inspect",
+        "vi": "{reviewed} đã duyệt · {reinspect} kiểm lại",
+    },
+    "reports.kpi.pass_rate": {"en": "SAMPLE PASS RATE", "vi": "TỶ LỆ MẪU ĐẠT"},
+    "reports.kpi.pass_rate_sub": {
+        "en": "{tables} tables · {views} views synced",
+        "vi": "Đồng bộ {tables} bảng · {views} view",
+    },
+    "reports.trend_chart_section": {
+        "en": "Daily Inspection Outcome Trends",
+        "vi": "Xu hướng Kết quả Kiểm định theo Ngày",
+    },
+    "reports.quality_chart_section": {
+        "en": "Quality & Defect Distribution",
+        "vi": "Phân bố Chất lượng & Lỗi",
+    },
+    "reports.progress_chart_section": {
+        "en": "Lot & Order Sampling Progress (n / N)",
+        "vi": "Tiến độ Lấy mẫu Lô & Đơn hàng (n / N)",
+    },
+    "reports.lot_summary_section": {
+        "en": "Lot & Order Sampling Summary (Database v1.2)",
+        "vi": "Bảng Tổng hợp Lấy mẫu Lô & Đơn hàng (Database v1.2)",
+    },
+    "reports.schema_section": {
+        "en": "Database Design v1.2 Schema & Record Counts (15 Tables · 3 Views)",
+        "vi": "Kiểm kê Lược đồ Database v1.2 & Số Bản ghi (15 Bảng · 3 View)",
+    },
+    "reports.daily_section": {
+        "en": "Daily Inspection Outcomes",
+        "vi": "Bảng Kết quả Kiểm định theo Ngày",
+    },
+    "reports.history_section": {"en": "Export History", "vi": "Lịch sử Xuất Báo cáo"},
 }
 
 

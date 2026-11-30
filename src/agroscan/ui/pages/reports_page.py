@@ -26,15 +26,25 @@ from agroscan.models.inspection_models import (
     OrderSummary,
     ReviewerDecision,
 )
+from agroscan.services.i18n import language_manager, tr
 from agroscan.services.mock_repository import MockRepository
 from agroscan.services.pdf_report_service import (
     DEFAULT_EXPORTS_DIR,
     export_report_excel,
     export_summary_report_pdf,
 )
+from agroscan.ui.components.analytics_charts import (
+    AnalyticsCard,
+    ChartPillToggle,
+    DailyTrendChart,
+    LotProgressChart,
+    LotProgressItem,
+    QualityDistributionChart,
+    ResponsiveChartRow,
+    ResponsiveKpiGrid,
+)
 from agroscan.ui.components.data_table import DataTable
 from agroscan.ui.components.page_layout import PageHeader, ScrollPage, SectionCard
-from agroscan.ui.components.stat_card_widget import StatCardWidget
 from agroscan.ui.formatting import fmt_datetime
 
 
@@ -50,54 +60,54 @@ class ReportsPage(ScrollPage):
         self._filtered_summaries: list[OrderSummary] = []
         self._snapshot: Optional[DatabaseReportSnapshot] = None
         self._init_ui()
+        language_manager().language_changed.connect(self.retranslate_ui)
         self.refresh()
 
     def _init_ui(self) -> None:
-        self.body.addWidget(
-            PageHeader(
-                "Reports & Analytics",
-                "Database Design v1.2 lot sampling progress, 15-table record inventory, daily outcomes, and PDF/Excel exports.",
-                is_mock=False,
-            )
+        self.header = PageHeader(
+            tr("reports.title"),
+            tr("reports.subtitle"),
+            is_mock=False,
         )
+        self.body.addWidget(self.header)
 
         # Filter & Export Toolbar (responsive 2-row layout)
-        filter_card = SectionCard("Filter & Export Controls")
+        self.filter_card = SectionCard(tr("reports.filter_card"))
         row1 = QHBoxLayout()
         row1.setSpacing(10)
 
-        prod_lbl = QLabel("Product:")
-        prod_lbl.setObjectName("InlineFormLabel")
+        self.prod_lbl = QLabel(tr("reports.product_label"))
+        self.prod_lbl.setObjectName("InlineFormLabel")
         self.product_combo = QComboBox()
         self.product_combo.setObjectName("FormCombo")
-        self.product_combo.setMinimumWidth(100)
+        self.product_combo.setMinimumWidth(80)
         self.product_combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
-        self.product_combo.setMinimumContentsLength(8)
-        row1.addWidget(prod_lbl)
+        self.product_combo.setMinimumContentsLength(6)
+        row1.addWidget(self.prod_lbl)
         row1.addWidget(self.product_combo, 1)
 
-        from_lbl = QLabel("From:")
-        from_lbl.setObjectName("InlineFormLabel")
+        self.from_lbl = QLabel(tr("reports.from_label"))
+        self.from_lbl.setObjectName("InlineFormLabel")
         self.start_date_edit = QDateEdit()
         self.start_date_edit.setObjectName("FormField")
         self.start_date_edit.setCalendarPopup(True)
         self.start_date_edit.setDisplayFormat("yyyy-MM-dd")
         self.start_date_edit.setDate(QDate.currentDate().addDays(-30))
-        row1.addWidget(from_lbl)
+        row1.addWidget(self.from_lbl)
         row1.addWidget(self.start_date_edit)
 
-        to_lbl = QLabel("To:")
-        to_lbl.setObjectName("InlineFormLabel")
+        self.to_lbl = QLabel(tr("reports.to_label"))
+        self.to_lbl.setObjectName("InlineFormLabel")
         self.end_date_edit = QDateEdit()
         self.end_date_edit.setObjectName("FormField")
         self.end_date_edit.setCalendarPopup(True)
         self.end_date_edit.setDisplayFormat("yyyy-MM-dd")
         self.end_date_edit.setDate(QDate.currentDate())
-        row1.addWidget(to_lbl)
+        row1.addWidget(self.to_lbl)
         row1.addWidget(self.end_date_edit)
-        filter_card.body.addLayout(row1)
+        self.filter_card.body.addLayout(row1)
 
         row2 = QHBoxLayout()
         row2.setSpacing(10)
@@ -107,34 +117,76 @@ class ReportsPage(ScrollPage):
         self.scope_label.setMinimumWidth(0)
         row2.addWidget(self.scope_label, 1)
 
-        self.btn_refresh = QPushButton("Apply Filter")
+        self.btn_refresh = QPushButton(tr("reports.apply_filter"))
         self.btn_refresh.setObjectName("SecondaryButton")
-        self.btn_export_excel = QPushButton("📊  Export Excel (.xlsx)")
+        self.btn_export_excel = QPushButton(tr("reports.export_excel"))
         self.btn_export_excel.setObjectName("SecondaryButton")
-        self.btn_export_pdf = QPushButton("📄  Export PDF")
+        self.btn_export_pdf = QPushButton(tr("reports.export_pdf"))
         self.btn_export_pdf.setObjectName("PrimaryButton")
         for btn in (self.btn_refresh, self.btn_export_excel, self.btn_export_pdf):
             btn.setFixedHeight(40)
+            btn.setMinimumWidth(0)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             row2.addWidget(btn)
-        filter_card.body.addLayout(row2)
+        self.filter_card.body.addLayout(row2)
 
         self.status_label = QLabel("")
         self.status_label.setObjectName("HintLabel")
         self.status_label.setWordWrap(True)
         self.status_label.setVisible(False)
-        filter_card.body.addWidget(self.status_label)
-        self.body.addWidget(filter_card)
+        self.filter_card.body.addWidget(self.status_label)
+        self.body.addWidget(self.filter_card)
 
         # KPI Cards
-        self._kpi_grid = QGridLayout()
-        self._kpi_grid.setSpacing(18)
-        for col in range(4):
-            self._kpi_grid.setColumnStretch(col, 1)
-        self.body.addLayout(self._kpi_grid)
+        self.kpi_grid = ResponsiveKpiGrid(breakpoint_px=740)
+        self.body.addWidget(self.kpi_grid)
+
+        # Visual Analytics Suite (3.5.5.2): Trends + Quality Distribution + Lot Progress
+        self.range_pills = ChartPillToggle(
+            [("7", "7D"), ("14", "14D"), ("30", "30D")],
+            initial_key="30",
+        )
+        self.trend_card = AnalyticsCard(
+            tr("reports.trend_chart_section"),
+            header_Right=self.range_pills,
+        )
+        self.trend_chart = DailyTrendChart(height=232)
+        self.trend_card.body.addWidget(self.trend_chart)
+
+        self.quality_mode_pills = ChartPillToggle(
+            [
+                ("outcomes", tr("chart.quality.mode_outcomes")),
+                ("defects", tr("chart.quality.mode_defects")),
+            ],
+            initial_key="outcomes",
+        )
+        self.quality_card = AnalyticsCard(
+            tr("reports.quality_chart_section"),
+            header_Right=self.quality_mode_pills,
+        )
+        self.quality_chart = QualityDistributionChart(height=232)
+        self.quality_card.body.addWidget(self.quality_chart)
+
+        self.analytics_top_row = ResponsiveChartRow(
+            self.trend_card,
+            self.quality_card,
+            left_stretch=6,
+            right_stretch=5,
+            breakpoint_px=860,
+        )
+        self.body.addWidget(self.analytics_top_row)
+
+        self.progress_card = AnalyticsCard(tr("reports.progress_chart_section"))
+        self.progress_chart = LotProgressChart(
+            max_visible=8,
+            min_height=185,
+            auto_height=True,
+        )
+        self.progress_card.body.addWidget(self.progress_chart)
+        self.body.addWidget(self.progress_card)
 
         # 1. Lot & Order Sampling Summaries (DB v1.2)
-        order_card = SectionCard("Lot & Order Sampling Summary (Database v1.2)")
+        self.order_card = SectionCard(tr("reports.lot_summary_section"))
         self.order_table = DataTable(
             [
                 "Order Code",
@@ -154,11 +206,11 @@ class ReportsPage(ScrollPage):
         o_header = self.order_table.horizontalHeader()
         for col_idx in (1, 3, 4, 5, 6, 7, 8, 9, 10):
             o_header.setSectionResizeMode(col_idx, QHeaderView.ResizeMode.ResizeToContents)
-        order_card.body.addWidget(self.order_table)
-        self.body.addWidget(order_card)
+        self.order_card.body.addWidget(self.order_table)
+        self.body.addWidget(self.order_card)
 
         # 2. Database Design v1.2 Schema Inventory & Live Record Counts (15 Base Tables + 3 Views)
-        schema_card = SectionCard("Database Design v1.2 Schema & Record Counts (15 Tables · 3 Views)")
+        self.schema_card = SectionCard(tr("reports.schema_section"))
         self.schema_table = DataTable(["#", "Schema Object", "Type", "Records", "Domain Role"])
         s_header = self.schema_table.horizontalHeader()
         s_header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
@@ -166,23 +218,27 @@ class ReportsPage(ScrollPage):
         s_header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         s_header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         s_header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
-        schema_card.body.addWidget(self.schema_table)
-        self.body.addWidget(schema_card)
+        self.schema_card.body.addWidget(self.schema_table)
+        self.body.addWidget(self.schema_card)
 
         # 3. Daily Outcomes
-        daily_card = SectionCard("Daily Inspection Outcomes")
+        self.daily_card = SectionCard(tr("reports.daily_section"))
         self.daily_table = DataTable(["Date", "Passed", "Failed", "Pending / Re-inspect", "Total Attempts"])
-        daily_card.body.addWidget(self.daily_table)
-        self.body.addWidget(daily_card)
+        self.daily_card.body.addWidget(self.daily_table)
+        self.body.addWidget(self.daily_card)
 
         # 4. Export History
-        history_card = SectionCard("Export History")
+        self.history_card = SectionCard(tr("reports.history_section"))
         self.export_table = DataTable(["Exported At", "Format", "File Path", "Filter Applied"])
-        history_card.body.addWidget(self.export_table)
-        self.body.addWidget(history_card)
+        self.history_card.body.addWidget(self.export_table)
+        self.body.addWidget(self.history_card)
         self.body.addStretch()
 
         self.product_combo.currentIndexChanged.connect(lambda _: self.refresh())
+        self.start_date_edit.dateChanged.connect(lambda _: self._sync_range_pills())
+        self.end_date_edit.dateChanged.connect(lambda _: self._sync_range_pills())
+        self.range_pills.selection_changed.connect(self._on_range_preset_selected)
+        self.quality_mode_pills.selection_changed.connect(self.quality_chart.set_mode)
         self.btn_refresh.clicked.connect(self.refresh)
         self.btn_export_pdf.clicked.connect(self._on_export_pdf_clicked)
         self.btn_export_excel.clicked.connect(self._on_export_excel_clicked)
@@ -191,12 +247,70 @@ class ReportsPage(ScrollPage):
         current = self.product_combo.currentData()
         self.product_combo.blockSignals(True)
         self.product_combo.clear()
-        self.product_combo.addItem("All Products", userData=None)
+        self.product_combo.addItem(tr("reports.all_products"), userData=None)
         for prod in self._repo.products:
             self.product_combo.addItem(f"{prod.name} ({prod.code})", userData=prod.code)
         idx = self.product_combo.findData(current)
         self.product_combo.setCurrentIndex(max(0, idx))
         self.product_combo.blockSignals(False)
+
+    def _on_range_preset_selected(self, days_key: str) -> None:
+        try:
+            days = int(days_key)
+        except ValueError:
+            return
+        end_q = self.end_date_edit.date()
+        offset = 30 if days == 30 else max(0, days - 1)
+        self.start_date_edit.blockSignals(True)
+        self.start_date_edit.setDate(end_q.addDays(-offset))
+        self.start_date_edit.blockSignals(False)
+        self.refresh()
+
+    def _sync_range_pills(self) -> None:
+        start, end = self._current_date_range()
+        span = (end - start).days
+        if span in (6, 7):
+            self.range_pills.set_active("7")
+        elif span in (13, 14):
+            self.range_pills.set_active("14")
+        elif span in (29, 30):
+            self.range_pills.set_active("30")
+        else:
+            self.range_pills.set_active("")
+
+    def retranslate_ui(self, _lang: str = "") -> None:
+        labels = self.header.findChildren(QLabel)
+        if len(labels) >= 2:
+            labels[0].setText(tr("reports.title"))
+            labels[1].setText(tr("reports.subtitle"))
+        self.prod_lbl.setText(tr("reports.product_label"))
+        self.from_lbl.setText(tr("reports.from_label"))
+        self.to_lbl.setText(tr("reports.to_label"))
+        self.btn_refresh.setText(tr("reports.apply_filter"))
+        self.btn_export_excel.setText(tr("reports.export_excel"))
+        self.btn_export_pdf.setText(tr("reports.export_pdf"))
+
+        for card, key in (
+            (self.filter_card, "reports.filter_card"),
+            (self.order_card, "reports.lot_summary_section"),
+            (self.schema_card, "reports.schema_section"),
+            (self.daily_card, "reports.daily_section"),
+            (self.history_card, "reports.history_section"),
+        ):
+            title_lbl = card.findChild(QLabel, "FormSectionTitle")
+            if title_lbl is not None:
+                title_lbl.setText(tr(key).upper())
+
+        self.trend_card.set_title(tr("reports.trend_chart_section"))
+        self.quality_card.set_title(tr("reports.quality_chart_section"))
+        self.progress_card.set_title(tr("reports.progress_chart_section"))
+        self.quality_mode_pills.set_labels(
+            {
+                "outcomes": tr("chart.quality.mode_outcomes"),
+                "defects": tr("chart.quality.mode_defects"),
+            }
+        )
+        self.refresh()
 
     def _current_date_range(self) -> tuple[date, date]:
         q_start = self.start_date_edit.date()
@@ -239,10 +353,14 @@ class ReportsPage(ScrollPage):
         base_tables_cnt = sum(1 for _, k, _, _ in snap.table_counts if k == "BASE TABLE") if snap else 15
         views_cnt = sum(1 for _, k, _, _ in snap.table_counts if k == "VIEW") if snap else 3
         self.scope_label.setText(
-            f"{snap.backend_mode if snap else 'Database v1.2'}  ·  "
-            f"{base_tables_cnt} base tables & {views_cnt} views  ·  "
-            f"Excel exports 9 sheets, PDF exports 6 sections"
+            tr(
+                "reports.scope_summary",
+                backend=(snap.backend_mode if snap else "Database v1.2"),
+                tables=base_tables_cnt,
+                views=views_cnt,
+            )
         )
+        self._sync_range_pills()
 
         # KPI Cards (DB v1.2 sample-slot & lot-decision metrics)
         total_lots = len(snap.lot_rows) if snap else len(self._filtered_summaries)
@@ -288,33 +406,85 @@ class ReportsPage(ScrollPage):
 
         kpis = [
             (
-                "LOTS & ORDERS",
+                tr("reports.kpi.lots"),
                 str(total_lots),
-                f"{locked_lots} locked plans · {signed_lots} signed",
+                tr("reports.kpi.lots_sub", locked=locked_lots, signed=signed_lots),
             ),
             (
-                "ACTIVE SAMPLE SLOTS",
+                tr("reports.kpi.slots"),
                 f"{reviewed_slots}/{active_slots}" if active_slots else "0",
-                f"{passed_slots} passed · {failed_slots} failed · {pending_slots} pending",
+                tr(
+                    "reports.kpi.slots_sub",
+                    passed=passed_slots,
+                    failed=failed_slots,
+                    pending=pending_slots,
+                ),
             ),
             (
-                "INSPECTION ATTEMPTS",
+                tr("reports.kpi.attempts"),
                 str(total_attempts),
-                f"{reviewed_attempts} reviewed · {reinspect_attempts} re-inspect",
+                tr(
+                    "reports.kpi.attempts_sub",
+                    reviewed=reviewed_attempts,
+                    reinspect=reinspect_attempts,
+                ),
             ),
             (
-                "SAMPLE PASS RATE",
+                tr("reports.kpi.pass_rate"),
                 pass_rate_str,
-                f"{base_tables_cnt} tables · {views_cnt} views synced",
+                tr("reports.kpi.pass_rate_sub", tables=base_tables_cnt, views=views_cnt),
             ),
         ]
-        while self._kpi_grid.count():
-            w = self._kpi_grid.takeAt(0).widget()
-            if w:
-                w.deleteLater()
-        for col, (title, val, sub) in enumerate(kpis):
-            self._kpi_grid.addWidget(StatCardWidget(title, val, sub), 0, col)
-            self._kpi_grid.setColumnStretch(col, 1)
+        self.kpi_grid.set_stats(kpis)
+
+        # Update Trends, Quality Distribution & Lot Progress Charts (3.5.5.2)
+        daily = self._repo.daily_outcomes(
+            start=start,
+            end=end,
+            product_code=prod_code,
+        )
+        self.trend_chart.set_data(daily)
+
+        if self._filtered_records:
+            rec_passed = sum(
+                1 for r in self._filtered_records
+                if r.review is not None and r.review.decision == ReviewerDecision.PASS
+            )
+            rec_failed = sum(
+                1 for r in self._filtered_records
+                if r.review is not None and r.review.decision == ReviewerDecision.FAIL
+            )
+            rec_reinspect = sum(
+                1 for r in self._filtered_records
+                if r.review is not None and r.review.decision == ReviewerDecision.RE_INSPECT
+            )
+            rec_pending = sum(1 for r in self._filtered_records if r.review is None)
+            self.quality_chart.set_quality_data(
+                passed=rec_passed,
+                failed=rec_failed,
+                pending=rec_pending,
+                reinspect=rec_reinspect,
+                records=self._filtered_records,
+            )
+        else:
+            reinspect_slots = (
+                sum(int(r["reinspect_slots"]) for r in snap.lot_rows)
+                if snap else sum(s.reinspect for s in self._filtered_summaries)
+            )
+            first_pending_slots = max(0, pending_slots - reinspect_slots)
+            self.quality_chart.set_quality_data(
+                passed=passed_slots,
+                failed=failed_slots,
+                pending=first_pending_slots,
+                reinspect=reinspect_slots,
+                records=[],
+            )
+
+        if snap is not None:
+            progress_items = [LotProgressItem.from_snapshot_lot_row(r) for r in snap.lot_rows]
+        else:
+            progress_items = [LotProgressItem.from_order_summary(s) for s in self._filtered_summaries]
+        self.progress_chart.set_items(progress_items)
 
         # 1. Lot & Order summary table
         if snap is not None:
@@ -375,11 +545,6 @@ class ReportsPage(ScrollPage):
         self.schema_table.fit_height_to_rows(min_height=160, max_height=340)
 
         # 3. Daily outcomes table (prioritize days with activity in range, plus recent days)
-        daily = self._repo.daily_outcomes(
-            start=start,
-            end=end,
-            product_code=prod_code,
-        )
         non_empty_days = [
             [day.isoformat(), str(passed), str(failed), str(pending), str(passed + failed + pending)]
             for day, passed, failed, pending in reversed(daily)

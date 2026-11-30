@@ -40,8 +40,7 @@ class ScrollPage(QWidget):
         self.scroll.setWidget(self.scroll_content)
         root.addWidget(self.scroll)
 
-    def resizeEvent(self, event) -> None:  # noqa: N802 — Qt override
-        super().resizeEvent(event)
+    def _sync_responsive_margins(self) -> None:
         vw = self.scroll.viewport().width()
         if vw < 900:
             self.body.setContentsMargins(20, 22, 20, 28)
@@ -49,6 +48,14 @@ class ScrollPage(QWidget):
         else:
             self.body.setContentsMargins(36, 30, 36, 36)
             self.body.setSpacing(20)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 — Qt override
+        super().resizeEvent(event)
+        self._sync_responsive_margins()
+
+    def showEvent(self, event) -> None:  # noqa: N802 — Qt override
+        super().showEvent(event)
+        self._sync_responsive_margins()
 
 
 class PageHeader(QWidget):
