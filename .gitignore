@@ -194,6 +194,7 @@ exports/
 images/
 captures/
 models_ai/
+ONNX/
 settings.ini
 
 # JetBrains IDE
