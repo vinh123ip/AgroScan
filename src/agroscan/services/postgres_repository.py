@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
+import secrets
 from typing import Optional, Union
 from uuid import UUID, uuid4
 
@@ -32,6 +33,7 @@ from agroscan.services.order_import import (
     validate_rows,
 )
 from agroscan.services.passwords import hash_password
+from agroscan.services.sampling import DEMO_SAMPLING_EDITION, SAMPLING_ALGORITHM, sample_positions
 
 
 _STATUS = {
@@ -307,7 +309,8 @@ class PostgresRepository:
                        o.supplier, l.declared_boxes, o.imported_at, p.code, p.name, p.category,
                        f.applicability, coalesce(r.rules, '[]'::jsonb),
                        (a.details->>'expected_quantity')::int, d.outcome, d.version,
-                       convert_from(d.manifest_bytes,'UTF8')::jsonb
+                       convert_from(d.manifest_bytes,'UTF8')::jsonb,
+                       l.locked_at IS NOT NULL, sm.sampled
                 FROM agroscan.lots l JOIN agroscan.orders o ON o.id=l.order_id
                 JOIN agroscan.inspection_profiles f ON f.id=l.profile_id
                 JOIN agroscan.products p ON p.id=f.product_id
@@ -323,11 +326,17 @@ class PostgresRepository:
                       AND details->'lot_id'=to_jsonb(l.id)
                     ORDER BY id DESC LIMIT 1
                 ) a ON true
+                LEFT JOIN LATERAL (
+                    SELECT array_agg(nb.box_number ORDER BY nb.box_number) AS sampled
+                    FROM agroscan.current_selections s
+                    JOIN (SELECT id, row_number() OVER (ORDER BY box_code, id) AS box_number
+                          FROM agroscan.boxes WHERE lot_id = l.id) nb ON nb.id = s.box_id
+                ) sm ON true
                 WHERE %(code)s::text IS NULL OR upper(o.order_code) = %(code)s
                 ORDER BY o.order_code, l.lot_code
             """, {"code": order_code.strip().upper() if order_code else None})
             orders = {}
-            for lot_id, order_code, lot_code, count, supplier, boxes, imported, code, name, category, config, rules, quantity, outcome, decision_version, manifest in cur.fetchall():
+            for lot_id, order_code, lot_code, count, supplier, boxes, imported, code, name, category, config, rules, quantity, outcome, decision_version, manifest, locked, sampled in cur.fetchall():
                 key = order_code if count == 1 else f"{order_code}:{lot_code}"
                 orders[key.upper()] = Order(
                     key, self._product(code, name, category, config, rules),
@@ -336,6 +345,7 @@ class PostgresRepository:
                     decision_version=decision_version, sampling_recommendation=(manifest or {}).get("recommendation"),
                     override_reason=(manifest or {}).get("override_reason"),
                     signed_attempts=tuple(f"INS-{slot['attempt_id']}" for slot in (manifest or {}).get("slots", [])),
+                    sampled_boxes=tuple(sampled or ()) if locked else (),
                 )
             return orders
 
@@ -404,7 +414,14 @@ class PostgresRepository:
         except ValueError as exc:
             return [], [ImportIssue(None, None, "", f"Database error: {exc}")]
 
-    def import_orders(self, rows, *, actor="", source_file="") -> tuple[int, list[ImportIssue]]:
+    def import_orders(
+        self,
+        rows,
+        *,
+        actor="",
+        source_file="",
+        sample_seed_prefix: Optional[str] = None,
+    ) -> tuple[int, list[ImportIssue]]:
         """Validate all rows, then store every order and lot in one transaction.
 
         All-or-nothing: any validation or database issue stores nothing and
@@ -446,11 +463,66 @@ class PostgresRepository:
                         SELECT %s, 'BOX-' || lpad(n::text,4,'0') FROM generate_series(1,%s) n
                     """, (lot_id, lot.lot_size))
                     cur.execute("""
+                        SELECT id, sample_n, ac, re, level_code, aql, edition
+                        FROM agroscan.sampling_rules
+                        WHERE edition = %s AND %s BETWEEN n_min AND n_max
+                          AND verification->>'status' = 'verified'
+                        LIMIT 1
+                    """, (DEMO_SAMPLING_EDITION, lot.lot_size))
+                    rule = cur.fetchone()
+                    if not rule:
+                        raise ValueError(
+                            f"No verified sampling rule covers {lot.lot_size} boxes. "
+                            "Re-run scripts/db_v1_2/02_seed.sql and 03_grant_app.sql."
+                        )
+                    rule_id, sample_n, ac, re, level_code, aql, edition = rule
+                    cur.execute(
+                        "SELECT id FROM agroscan.boxes WHERE lot_id=%s ORDER BY box_code, id",
+                        (lot_id,),
+                    )
+                    box_ids = [r[0] for r in cur.fetchall()]
+                    seed = (
+                        f"{sample_seed_prefix}-{lot.order_code}"
+                        if sample_seed_prefix
+                        else secrets.token_hex(16)
+                    )
+                    positions = sample_positions(seed, lot.lot_size, sample_n)
+                    selected = [box_ids[pos - 1] for pos in positions]
+                    cur.execute("SELECT agroscan.register_digest(%s)", (lot_id,))
+                    digest = cur.fetchone()[0]
+                    rev = {
+                        "version": 1,
+                        "N": lot.lot_size,
+                        "level": level_code,
+                        "aql": float(aql),
+                        "lookup_table": edition,
+                        "lookup_cell": rule_id,
+                        "n": sample_n,
+                        "Ac": ac,
+                        "Re": re,
+                        "register_sha256": digest,
+                        "seed": seed,
+                        "algorithm_version": SAMPLING_ALGORITHM,
+                        "selected_box_ids": selected,
+                    }
+                    cur.execute("""
+                        UPDATE agroscan.lots
+                        SET sampling_rule_id=%s, locked_at=now(), plan_snapshot=%s
+                        WHERE id=%s
+                    """, (rule_id, Json({"active_version": 1, "revisions": [rev]}), lot_id))
+                    cur.executemany("""
+                        INSERT INTO agroscan.sample_selections (box_id, slot_no, plan_version)
+                        VALUES (%s, %s, 1)
+                    """, [(bid, slot) for slot, bid in enumerate(selected, 1)])
+                    cur.execute("""
                         INSERT INTO agroscan.audit_logs (actor_id,action,target_type,target_key,details)
                         VALUES (%s,'order_imported','order',%s,%s)
                     """, (user[0], str(order_ids[lot.order_code]), Json({
-                        "lot_id": lot_id, "declared_boxes": lot.lot_size,
+                        "lot_id": lot_id,
+                        "declared_boxes": lot.lot_size,
                         "expected_quantity": lot.expected_quantity,
+                        "sampled_boxes": sorted(positions),
+                        "seed": seed,
                     })))
                 return len(lots), []
         except _ImportRejected as exc:
@@ -646,6 +718,35 @@ class PostgresRepository:
         """, (inspector, order.lot_id, box_code.box_number, box_code.total_boxes))
         row = cur.fetchone()
         if row is None:
+            cur.execute(
+                "SELECT 1 FROM agroscan.users WHERE login=%s AND active AND role='inspector'",
+                (inspector,),
+            )
+            if cur.fetchone() is None:
+                raise ValueError("An active inspector account is required.")
+            cur.execute("""
+                SELECT l.locked_at IS NOT NULL,
+                       array(
+                           SELECT nb.box_number
+                           FROM agroscan.current_selections s
+                           JOIN (SELECT id, row_number() OVER (ORDER BY box_code, id) AS box_number
+                                 FROM agroscan.boxes WHERE lot_id = l.id) nb ON nb.id = s.box_id
+                           ORDER BY nb.box_number
+                       )
+                FROM agroscan.lots l
+                WHERE l.id=%s AND l.declared_boxes=%s
+            """, (order.lot_id, box_code.total_boxes))
+            lot_row = cur.fetchone()
+            if lot_row is not None:
+                locked, sampled = lot_row
+                if not locked:
+                    raise ValueError("[ERR_PLAN_NOT_LOCKED] The sampling plan for this lot is not locked yet.")
+                width = max(2, len(str(box_code.total_boxes)))
+                sampled_text = ", ".join(f"{n:0{width}d}" for n in (sampled or [])) or "none"
+                raise ValueError(
+                    f"[ERR_BOX_NOT_SAMPLED] Box {box_code.box_number:0{width}d}/{box_code.total_boxes:0{width}d} "
+                    f"is not in the locked sample (sampled boxes: {sampled_text})."
+                )
             raise ValueError("An active inspector and a box in the current sampling plan are required.")
         return row
 
@@ -653,7 +754,15 @@ class PostgresRepository:
         with self._connection() as conn, conn.cursor() as cur:
             _, _, _, _, state, demo, config = self._active_attempt(cur, order, box_code, inspector)
             if state and state != "reinspect":
-                raise ValueError("The active sample already has an open or resolved inspection.")
+                if state == "reviewed":
+                    raise ValueError(
+                        "[ERR_BOX_RESOLVED] This box already has a reviewed inspection; "
+                        "a new attempt is allowed only after the Reviewer chooses Re-inspect."
+                    )
+                raise ValueError(
+                    "[ERR_SESSION_ALREADY_OPEN] This box has a draft/submitted inspection "
+                    "awaiting completion or review."
+                )
             if not demo and not config.get("workstation_detector", {}).get("model_file"):
                 raise ValueError("The assigned profile needs a configured detector.")
         return InspectionSession(f"RUN-{uuid4().hex}", box_code, order, inspector, station)

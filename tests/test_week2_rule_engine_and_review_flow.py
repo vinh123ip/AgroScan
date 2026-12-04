@@ -207,7 +207,7 @@ class _FlowMixin:
         window = MainWindow(inspector, auth, repo, settings)
         try:
             # --- T2.1 + T2.2: intake resolves order/criteria, live page loads the product model
-            record = self._inspect_box(window, "AGS:DH00123-04/10", sim_index=2)  # rotten bananas
+            record = self._inspect_box(window, "AGS:DH00123-07/10", sim_index=2)  # rotten bananas
             live = window.live_inspection_page
             self.assertIsNone(live.session)   # submitted -> session closed
 

@@ -122,6 +122,7 @@ class DataImportPage(ScrollPage):
         self._source_file = ""
         self._selected_path = ""
         self._staged_rows: list[ParsedRow] = []
+        self._last_staged_codes: list[str] = []
         self._last_issues: list[ImportIssue] = []
         self._busy = False
         self._closed = False
@@ -246,7 +247,7 @@ class DataImportPage(ScrollPage):
 
         self.orders_table = DataTable(
             ["Order Code", "Lot", "Product", "Supplier", "Total Boxes",
-             "Expected Qty", "Lot Decision", "Created At"]
+             "Sample Boxes", "Expected Qty", "Lot Decision", "Created At"]
         )
         self.orders_table.setMinimumHeight(240)
         orders_card.body.addWidget(self.orders_table)
@@ -405,12 +406,23 @@ class DataImportPage(ScrollPage):
         self.btn_commit.setEnabled(False)
         self._set_operation_status("critical", "Invalid File", f"✖ Could not read file: {reason}")
 
+    @staticmethod
+    def _format_sampled_boxes(order: Order) -> str:
+        if order.sampled_boxes is None:
+            return "All"
+        if not order.sampled_boxes:
+            return "Not locked"
+        width = max(2, len(str(order.total_boxes)))
+        return ", ".join(f"{n:0{width}d}" for n in order.sampled_boxes)
+
     def _run_import(self, rows: list[ParsedRow], source_file: str) -> tuple[int, list]:
         if isinstance(self._repo, PostgresRepository):
             return self._repo.import_orders(rows, actor=self._actor, source_file=source_file)
         return self._repo.import_orders(rows)
 
     def _apply_import_result(self, imported: int, errors: list) -> None:
+        staged_codes = list(self._last_staged_codes)
+        self._last_staged_codes = []
         self._staged_rows = []
         self._last_issues = [e for e in errors if isinstance(e, ImportIssue)]
         if not errors:
@@ -419,17 +431,30 @@ class DataImportPage(ScrollPage):
         self.btn_commit.setEnabled(False)
         self.btn_clear.setEnabled(bool(self._selected_path))
         self.refresh()
+        sample_note = ""
+        if imported > 0 and isinstance(self._repo, PostgresRepository) and staged_codes:
+            try:
+                orders = self._repo.orders
+                summaries = [
+                    f"{code} → {self._format_sampled_boxes(orders[code])}"
+                    for code in staged_codes
+                    if code in orders and orders[code].sampled_boxes
+                ]
+                if summaries:
+                    sample_note = " Sample boxes: " + "; ".join(summaries) + "."
+            except Exception:  # noqa: BLE001
+                pass
         if errors:
             self._set_operation_status(
                 "critical",
                 "Import Failed",
-                f"✖ Import rejected, nothing was stored. {errors[0]}",
+                f"✖ Import rejected, nothing was stored. {errors[0]}{sample_note}",
             )
         else:
             self._set_operation_status(
                 "good",
                 "Imported",
-                f"✔  Successfully imported {imported} lot row(s) into database.",
+                f"✔  Successfully imported {imported} lot row(s) into database.{sample_note}",
             )
         if imported > 0:
             self.orders_imported.emit(imported)
@@ -440,6 +465,11 @@ class DataImportPage(ScrollPage):
             return 0, [ImportIssue(None, None, "", "An import operation is already in progress.")]
         if not self._staged_rows:
             return 0, ["No rows staged."]
+        self._last_staged_codes = [
+            (row.values.get("order_code") or "").strip().upper()
+            for row in self._staged_rows
+            if (row.values.get("order_code") or "").strip()
+        ]
         self._set_busy(True, "Importing", f"Importing {len(self._staged_rows)} lot row(s) into database…")
         try:
             imported, errors = self._run_import(self._staged_rows, self._source_file)
@@ -459,6 +489,7 @@ class DataImportPage(ScrollPage):
                     f"{o.product.name} ({o.product.code})",
                     o.supplier,
                     str(o.total_boxes),
+                    self._format_sampled_boxes(o),
                     str(o.expected_quantity) if o.expected_quantity is not None else "—",
                     o.lot_outcome or "—",
                     fmt_datetime(o.created_at),
@@ -574,6 +605,11 @@ class DataImportPage(ScrollPage):
         if self._busy or not self._staged_rows:
             return
         rows = list(self._staged_rows)
+        self._last_staged_codes = [
+            (row.values.get("order_code") or "").strip().upper()
+            for row in rows
+            if (row.values.get("order_code") or "").strip()
+        ]
         source_file = self._source_file
         self._start_background(
             "import",

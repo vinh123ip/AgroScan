@@ -10,4 +10,6 @@ Mở **Query Tool** trên database đích (ví dụ `agroscan_dev`) bằng tài 
 2. `02_seed.sql` — Nạp 5 lô mẫu (`DEMO-V12-01` đến `DEMO-V12-05`) và bản kê ký số RSA-PSS/SHA-256 mẫu.
 3. `03_grant_app.sql` — Cấp quyền vận hành cho vai trò `agro_user` (sửa tên vai trò trong script nếu `.env` dùng tên khác).
 
-> Xem hướng dẫn đầy đủ cách cấu hình `.env`, tạo tài khoản Admin (`python run.py --create-admin`), câu lệnh SQL đối chiếu 5 seed mẫu và toàn bộ ca kiểm thử tại **[docs/HUONG_DAN_KIEM_THU.md](../../docs/HUONG_DAN_KIEM_THU.md)**.
+> Trên môi trường dev (`*_dev`), bạn có thể reset nhanh toàn bộ schema + seed + 3 tài khoản demo + 5 đơn mẫu mới chỉ với 1 lệnh `python run.py --reset-demo-db`.
+>
+> Xem hướng dẫn đầy đủ cách cấu hình `.env`, tạo tài khoản Admin (`python run.py --create-admin`), reset DB demo (`python run.py --reset-demo-db`), câu lệnh SQL đối chiếu 5 seed mẫu và toàn bộ ca kiểm thử tại **[docs/HUONG_DAN_KIEM_THU.md](../../docs/HUONG_DAN_KIEM_THU.md)**.

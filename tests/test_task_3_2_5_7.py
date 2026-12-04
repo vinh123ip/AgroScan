@@ -375,6 +375,28 @@ class TestQrEncoderScannerLookupAndDisplay(unittest.TestCase):
         self.assertEqual(state_key, "in_progress")
         self.assertFalse(can_start)
 
+    def test_box_intake_sampling_guard_disables_start(self) -> None:
+        intake = self.win.box_intake_page
+        assert intake is not None
+        order = self.repo.orders["DH00124"]
+        original_sampled = order.sampled_boxes
+        order.sampled_boxes = (2,)
+        emitted: list[object] = []
+        intake.session_requested.connect(lambda *args: emitted.append(args))
+        try:
+            self.assertTrue(intake.load_code("AGS:DH00124-01/08"))
+            self.assertEqual(intake.last_error_code, "ERR_BOX_NOT_SAMPLED")
+            self.assertFalse(intake.error_label.isHidden())
+            self.assertIn("ERR_BOX_NOT_SAMPLED", intake.error_label.text())
+            assert intake.current_box_code is not None
+            state_key, _sid, _hist, can_start = intake._box_state_info(order, intake.current_box_code)
+            self.assertEqual(state_key, "not_sampled")
+            self.assertFalse(can_start)
+            intake._request_start_box(intake.current_box_code)
+            self.assertEqual(emitted, [])
+        finally:
+            order.sampled_boxes = original_sampled
+
 
 if __name__ == "__main__":
     unittest.main()

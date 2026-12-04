@@ -226,4 +226,14 @@ BEGIN
     VALUES (admin_user,'fixture_loaded','fixture','agroscan-v1.2-five-lots','{"lots":5,"scope":"demo"}',signed_time);
 END $signed_fixture$;
 
+INSERT INTO agroscan.sampling_rules(edition,level_code,aql,n_min,n_max,sample_n,ac,re,verification)
+SELECT 'DEMO-ISO2859-1-GII','II',2.5,v.n_min,v.n_max,v.n,v.ac,v.re,
+  jsonb_build_object('scope','demo','status','verified','cell',v.cell,
+   'source','Adapted from ISO 2859-1 general level II, AQL 2.5 single sampling; demo only, not an official TCVN lookup')
+FROM (VALUES (1,1,1,0,1,'A1'),(2,8,2,0,1,'A'),(9,15,3,0,1,'B'),(16,25,5,0,1,'C'),(26,50,8,0,1,'D'),
+             (51,90,13,1,2,'E'),(91,150,20,1,2,'F'),(151,280,32,2,3,'G'),(281,500,50,3,4,'H'),
+             (501,1200,80,5,6,'J'),(1201,3200,125,7,8,'K'),(3201,9999,200,10,11,'L'))
+     AS v(n_min,n_max,n,ac,re,cell)
+ON CONFLICT (edition,level_code,aql,n_min,n_max) DO NOTHING;
+
 COMMIT;

@@ -13,4 +13,6 @@ GRANT UPDATE ON agroscan.inspections TO agro_user;
 GRANT UPDATE (id) ON agroscan.lots, agroscan.inspection_profiles TO agro_user;
 GRANT INSERT ON agroscan.inspections, agroscan.inspection_batches,
     agroscan.inspection_images, agroscan.observed_products TO agro_user;
+GRANT INSERT ON agroscan.sample_selections TO agro_user;
+GRANT UPDATE (sampling_rule_id, plan_snapshot, locked_at) ON agroscan.lots TO agro_user;
 COMMIT;

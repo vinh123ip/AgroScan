@@ -168,7 +168,21 @@ class TestPostgresRepositoryLive(unittest.TestCase):
             self.assertEqual(result, (1, []))
             order = self.repo.orders[order_code]
             self.assertEqual(order.expected_quantity, 15)
-            self.assertEqual(self.repo.resolve_box(f"AGS:{order_code}-01/03")[1], order)
+            self.assertIsNotNone(order.sampled_boxes)
+            self.assertEqual(len(order.sampled_boxes), 2)
+            sampled_box_no = order.sampled_boxes[0]
+            non_sampled_box_no = next(n for n in range(1, 4) if n not in order.sampled_boxes)
+            sampled_box, sampled_order = self.repo.resolve_box(f"AGS:{order_code}-{sampled_box_no:02d}/03")
+            self.assertEqual(sampled_order, order)
+
+            maker = self.repo.save_user(
+                f"insp-{uuid4().hex}", "Test Inspector", Role.INSPECTOR, password="Temporary-Pass-123",
+            )
+            session = self.repo.create_session(sampled_box, sampled_order, maker.username, "STATION-TEST")
+            self.assertEqual(session.box_code, sampled_box)
+            non_sampled_box, _ = self.repo.resolve_box(f"AGS:{order_code}-{non_sampled_box_no:02d}/03")
+            with self.assertRaisesRegex(ValueError, "ERR_BOX_NOT_SAMPLED"):
+                self.repo.create_session(non_sampled_box, sampled_order, maker.username, "STATION-TEST")
 
     def test_inspection_submission_and_independent_review(self) -> None:
         with self.isolated_writes(), tempfile.TemporaryDirectory() as tmp:

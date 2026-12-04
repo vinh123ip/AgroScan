@@ -184,6 +184,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "intake.box_status.reinspect": {"en": "↻  Re-inspect", "vi": "↻  Cần kiểm lại"},
     "intake.box_status.passed": {"en": "✔  Completed · Pass", "vi": "✔  Đã hoàn tất · Đạt"},
     "intake.box_status.failed": {"en": "✖  Completed · Fail", "vi": "✖  Đã hoàn tất · Lỗi"},
+    "intake.box_status.not_sampled": {"en": "—  Not in sample", "vi": "—  Ngoài mẫu"},
     "intake.resume_btn": {"en": "Resume inspection  →", "vi": "Tiếp tục kiểm định  →"},
     "intake.start_btn": {"en": "Start inspection  →", "vi": "Bắt đầu kiểm định  →"},
     "intake.current_session": {"en": "Current session", "vi": "Phiên hiện tại"},

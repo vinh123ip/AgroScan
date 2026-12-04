@@ -5,11 +5,13 @@ from getpass import getpass
 import sys
 from typing import Optional
 
+import psycopg2
 from PySide6.QtCore import QObject, QTimer
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from agroscan.models.user_models import Role
 from agroscan.services.app_settings import AppSettings
+from agroscan.services.demo_reset import reset_demo_database
 from agroscan.services.mock_auth import MockAuthService
 from agroscan.services.mock_repository import MockRepository
 from agroscan.services.postgres_auth import PostgresAuthService
@@ -110,8 +112,19 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--demo", action="store_true", help="Use the in-memory demo database.")
     mode.add_argument("--create-admin", metavar="LOGIN", help="Create a PostgreSQL workstation administrator.")
+    mode.add_argument(
+        "--reset-demo-db",
+        action="store_true",
+        help="Drop and re-seed the *_dev PostgreSQL schema with demo accounts and fresh orders.",
+    )
     args = parser.parse_args()
     settings = AppSettings()
+    if args.reset_demo_db:
+        try:
+            reset_demo_database(settings)
+        except (ValueError, psycopg2.Error) as exc:
+            parser.exit(1, f"{exc}\n")
+        return
     if args.create_admin:
         try:
             repo = PostgresRepository(settings)

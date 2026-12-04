@@ -81,6 +81,15 @@ def _strip_invisible(raw_text: object) -> str:
     return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
 
 
+def _format_sampled_boxes(order: Order) -> str:
+    if order.sampled_boxes is None:
+        return "All"
+    if not order.sampled_boxes:
+        return "Not locked"
+    width = max(2, len(str(order.total_boxes)))
+    return ", ".join(f"{n:0{width}d}" for n in order.sampled_boxes) + f" ({len(order.sampled_boxes)}/{order.total_boxes})"
+
+
 def _find_exact_order(known_orders: dict[str, Order], candidate: str) -> Optional[Order]:
     """Case-insensitive exact lookup of an ``Order`` by ``order_code``."""
     norm = normalize_order_query(candidate)
@@ -1228,6 +1237,25 @@ class BoxIntakePage(ScrollPage):
         self.scan_field.setText(box_code.text)
         self._load_order_object(resolved_order, expand_box=box_code.box_number)
 
+        if resolved_order.sampled_boxes is not None and box_code.box_number not in resolved_order.sampled_boxes:
+            width = max(2, len(str(resolved_order.total_boxes)))
+            if not resolved_order.sampled_boxes:
+                msg = (
+                    f"[ERR_PLAN_NOT_LOCKED] Order {resolved_order.order_code} does not have a locked "
+                    "sampling plan yet — no boxes can be inspected."
+                )
+                err_code = "ERR_PLAN_NOT_LOCKED"
+            else:
+                sampled_txt = ", ".join(f"{n:0{width}d}" for n in resolved_order.sampled_boxes)
+                msg = (
+                    f"[ERR_BOX_NOT_SAMPLED] Box {box_code.box_number:0{width}d}/{box_code.total_boxes:0{width}d} "
+                    f"is NOT in the locked AQL sample for {resolved_order.order_code}. "
+                    f"Only sampled boxes ({sampled_txt}) can be inspected."
+                )
+                err_code = "ERR_BOX_NOT_SAMPLED"
+            self._show_error(msg, code=err_code)
+            return True
+
         if auto_open_session:
             self.scan_field.clear()
             if self._active_session is not None and self._active_session.box_code == box_code:
@@ -1276,21 +1304,24 @@ class BoxIntakePage(ScrollPage):
         """Return ``(state_key, session_id_text, has_history, can_start)`` for ``box_code``."""
         prior = self._repo.records_for_box(box_code)
         has_history = len(prior) > 0
+        is_sampled = order.sampled_boxes is None or box_code.box_number in order.sampled_boxes
 
         if self._active_session is not None and self._active_session.box_code == box_code:
             return ("in_progress", self._active_session.session_id, has_history, False)
 
         if not prior:
+            if not is_sampled:
+                return ("not_sampled", "", False, False)
             return ("uninspected", "", False, True)
 
         latest = sorted(prior, key=lambda r: r.session.started_at)[-1]
         sid = latest.session_id
         if latest.status == SessionStatus.IN_PROGRESS:
-            return ("in_progress", sid, True, True)
+            return ("in_progress", sid, True, is_sampled)
         if latest.status == SessionStatus.PENDING_REVIEW or latest.review is None:
             return ("pending", sid, True, False)
         if latest.review.decision == ReviewerDecision.RE_INSPECT:
-            return ("reinspect", sid, True, True)
+            return ("reinspect", sid, True, is_sampled)
         if latest.review.decision == ReviewerDecision.PASS:
             return ("passed", sid, True, False)
         return ("failed", sid, True, False)
@@ -1315,11 +1346,14 @@ class BoxIntakePage(ScrollPage):
         self.details_drawer.setVisible(self._details_open)
         if self._details_open:
             progress_txt = self._order_progress_text(order.order_code)
-            self.details_grid.set_items([
+            detail_items = [
                 ("Category", product.category),
                 ("Product", f"{product.name} ({product.code})"),
                 ("Lot Progress", progress_txt),
-            ])
+            ]
+            if order.sampled_boxes is not None:
+                detail_items.append(("Sample Boxes", _format_sampled_boxes(order)))
+            self.details_grid.set_items(detail_items)
             self.details_rules_label.setText("  ·  ".join(describe_rules(product)))
 
         # Clear existing box rows
@@ -1458,6 +1492,30 @@ class BoxIntakePage(ScrollPage):
             return
         if self._active_session is not None and self._active_session.box_code == box_code:
             self.resume_requested.emit()
+            return
+        state_key, sid_txt, _has_hist, can_start = self._box_state_info(self._order, box_code)
+        if not can_start:
+            if state_key == "not_sampled":
+                width = max(2, len(str(self._order.total_boxes)))
+                sampled_txt = ", ".join(
+                    f"{n:0{width}d}" for n in (self._order.sampled_boxes or ())
+                ) or "none"
+                self._show_error(
+                    f"[ERR_BOX_NOT_SAMPLED] Box {box_code.box_number:0{width}d}/{box_code.total_boxes:0{width}d} "
+                    f"is NOT in the locked AQL sample for {self._order.order_code} "
+                    f"(sampled boxes: {sampled_txt}).",
+                    code="ERR_BOX_NOT_SAMPLED",
+                )
+            elif state_key in ("passed", "failed"):
+                self._show_error(
+                    f"[ERR_BOX_RESOLVED] Box {box_code.text} already completed ({sid_txt}).",
+                    code="ERR_BOX_RESOLVED",
+                )
+            else:
+                self._show_error(
+                    f"[ERR_SESSION_ALREADY_OPEN] Box {box_code.text} already has session {sid_txt}.",
+                    code="ERR_SESSION_ALREADY_OPEN",
+                )
             return
         self._starting_session = True
         self._box_code = box_code

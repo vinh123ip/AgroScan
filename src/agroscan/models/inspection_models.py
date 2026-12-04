@@ -111,6 +111,7 @@ class Order:
     sampling_recommendation: Optional[str] = None
     override_reason: Optional[str] = None
     signed_attempts: tuple[str, ...] = ()
+    sampled_boxes: Optional[tuple[int, ...]] = None
 
 
 # ---------------------------------------------------------------------------

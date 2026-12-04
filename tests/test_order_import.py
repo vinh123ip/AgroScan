@@ -72,8 +72,17 @@ class _FakeCursor:
         elif "INSERT INTO agroscan.lots" in sql:
             self._conn.next_id += 1
             self._result = [(self._conn.next_id,)]
+        elif "FROM agroscan.sampling_rules" in sql:
+            self._result = [(1, 2, 0, 1, "II", 2.5, "DEMO-ISO2859-1-GII")]
+        elif "SELECT id FROM agroscan.boxes" in sql:
+            self._result = [(1001,), (1002,), (1003,), (1004,)]
+        elif "register_digest" in sql:
+            self._result = [("0" * 64,)]
         else:
             self._result = []
+
+    def executemany(self, sql: str, seq_of_params) -> None:
+        self._conn.executed.append((sql.strip(), list(seq_of_params)))
 
     def fetchone(self):
         return self._result[0] if self._result else None
