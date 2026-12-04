@@ -191,6 +191,46 @@ class PostgresRepository:
             """, (str(saved[0]), Json({"display_name": label})))
         return User(name, label, role, is_active)
 
+    def delete_user(self, username: str, *, actor: str) -> None:
+        """Permanently delete an account that has no history; others must be disabled."""
+        name, admin = username.strip().lower(), actor.strip().lower()
+        if name == admin:
+            raise ValueError("You cannot delete your own administrator account.")
+        with self._connection() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id FROM agroscan.users WHERE login=%s AND role='admin' AND active", (admin,))
+            admin_row = cur.fetchone()
+            if not admin_row:
+                raise ValueError("An active administrator is required to delete accounts.")
+            cur.execute("SELECT has_table_privilege('agroscan.users', 'DELETE')")
+            if not cur.fetchone()[0]:
+                raise ValueError(
+                    "The database role may not delete accounts yet. "
+                    "Re-run scripts/db_v1_2/03_grant_app.sql."
+                )
+            cur.execute("SELECT id FROM agroscan.users WHERE login=%s FOR UPDATE", (name,))
+            row = cur.fetchone()
+            if not row:
+                raise ValueError(f"Account {name} was not found.")
+            user_id = row[0]
+            if user_id < 0:
+                raise ValueError("Fixture accounts identify historical actors and cannot be deleted.")
+            cur.execute("""
+                SELECT EXISTS (SELECT 1 FROM agroscan.inspections
+                               WHERE inspector_id=%(id)s OR reviewer_id=%(id)s)
+                    OR EXISTS (SELECT 1 FROM agroscan.lot_decisions WHERE reviewer_id=%(id)s)
+                    OR EXISTS (SELECT 1 FROM agroscan.audit_logs WHERE actor_id=%(id)s)
+            """, {"id": user_id})
+            if cur.fetchone()[0]:
+                raise ValueError(
+                    f"Account {name} has inspection or audit history and cannot be deleted. "
+                    "Disable it instead."
+                )
+            cur.execute("DELETE FROM agroscan.users WHERE id=%s", (user_id,))
+            cur.execute("""
+                INSERT INTO agroscan.audit_logs (actor_id, action, target_type, target_key, details)
+                VALUES (%s, 'workstation_account_deleted', 'user', %s, %s)
+            """, (admin_row[0], str(user_id), Json({"login": name})))
+
     @staticmethod
     def _product(code, name, category, settings, rules) -> Product:
         config = (settings or {}).get("workstation_detector", {})

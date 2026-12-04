@@ -240,6 +240,24 @@ class MockRepository:
         existing.is_active = is_active
         return copy.deepcopy(existing)
 
+    def delete_user(self, username: str, *, actor: str = "") -> None:
+        """Delete an account that has no inspection history (demo mode)."""
+        name = username.strip().lower()
+        if name == actor.strip().lower():
+            raise ValueError("You cannot delete your own administrator account.")
+        existing = next((u for u in self.users if u.username == name), None)
+        if existing is None:
+            raise ValueError(f"Account {name} was not found.")
+        if any(
+            r.session.inspector == name or (r.review is not None and r.review.reviewer == name)
+            for r in self.records
+        ):
+            raise ValueError(
+                f"Account {name} has inspection or audit history and cannot be deleted. "
+                "Disable it instead."
+            )
+        self.users.remove(existing)
+
     def record_export(self, fmt: str, file_path: str, filter_summary: str = "All") -> None:
         """Append an entry to export_history (T3.2)."""
         self.export_history.insert(0, (datetime.now(), fmt, file_path, filter_summary))

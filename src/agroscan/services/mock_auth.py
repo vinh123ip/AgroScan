@@ -92,6 +92,14 @@ class MockAuthService:
                 if sess.user.username == name:
                     self.logout(token)
 
+    def delete_user(self, username: str) -> None:
+        """Remove an account and revoke its active tokens."""
+        name = username.strip().lower()
+        self._accounts.pop(name, None)
+        for token, sess in list(self._sessions_by_token.items()):
+            if sess.user.username == name:
+                self.logout(token)
+
     def list_users(self) -> list[User]:
         """Return a copy of all registered user accounts sorted by username."""
         return [
