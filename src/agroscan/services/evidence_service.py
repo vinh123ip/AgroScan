@@ -143,6 +143,9 @@ def capture_and_save_evidence(
     settings: Optional[Union[AppSettings, ConnectionSettings]] = None,
     image_format: str = "PNG",
     zone: Optional[BoxZone] = None,
+    batch_no: int = 1,
+    is_count_image: bool = False,
+    coverage_note: str = "",
 ) -> EvidenceImage:
     """Hash raw image bytes with SHA-256 and write the unannotated file to disk.
 
@@ -212,6 +215,9 @@ def capture_and_save_evidence(
         relative_path=rel_posix,
         sha256=digest,
         zone=zone,
+        batch_no=max(1, int(batch_no)),
+        is_count_image=bool(is_count_image),
+        coverage_note=coverage_note,
     )
 
 

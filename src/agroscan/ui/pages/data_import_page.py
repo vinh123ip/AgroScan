@@ -150,13 +150,13 @@ class DataImportPage(ScrollPage):
             )
         )
         btn_row = QHBoxLayout()
-        btn_row.setSpacing(12)
+        btn_row.setSpacing(10)
 
-        self.btn_template_csv = QPushButton("⬇  Save CSV Template")
+        self.btn_template_csv = QPushButton("⬇  CSV Template")
         self.btn_template_csv.setObjectName("SecondaryButton")
-        self.btn_template_xlsx = QPushButton("⬇  Save Excel Template")
+        self.btn_template_xlsx = QPushButton("⬇  Excel Template")
         self.btn_template_xlsx.setObjectName("SecondaryButton")
-        self.btn_load_file = QPushButton("📂  Load CSV / Excel File…")
+        self.btn_load_file = QPushButton("📂  Load CSV / Excel…")
         self.btn_load_file.setObjectName("SecondaryButton")
         self.btn_clear = QPushButton("✕  Clear")
         self.btn_clear.setObjectName("SecondaryButton")
@@ -172,7 +172,7 @@ class DataImportPage(ScrollPage):
             self.btn_clear,
             self.btn_commit,
         ):
-            btn.setFixedHeight(42)
+            btn.setFixedHeight(40)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
         btn_row.addWidget(self.btn_template_csv)
@@ -180,22 +180,25 @@ class DataImportPage(ScrollPage):
         btn_row.addWidget(self.btn_load_file)
         btn_row.addWidget(self.btn_clear)
         btn_row.addStretch()
-        btn_row.addWidget(self.btn_commit)
         action_card.body.addLayout(btn_row)
 
         self.selected_file_label = QLabel("Selected file: None")
         self.selected_file_label.setObjectName("HintLabel")
+        self.selected_file_label.setWordWrap(True)
+        self.selected_file_label.setMinimumWidth(0)
         action_card.body.addWidget(self.selected_file_label)
 
         status_row = QHBoxLayout()
-        status_row.setSpacing(12)
+        status_row.setSpacing(10)
         self.status_badge = StatusBadge()
         self.status_badge.set_tone("neutral", "Ready")
         self.status_label = QLabel("No file loaded yet.")
         self.status_label.setObjectName("HintLabel")
         self.status_label.setWordWrap(True)
+        self.status_label.setMinimumWidth(0)
         status_row.addWidget(self.status_badge, alignment=Qt.AlignmentFlag.AlignTop)
         status_row.addWidget(self.status_label, stretch=1)
+        status_row.addWidget(self.btn_commit, alignment=Qt.AlignmentFlag.AlignTop)
         action_card.body.addLayout(status_row)
         self.body.addWidget(action_card)
 

@@ -1,8 +1,10 @@
 
 from datetime import datetime
+import os
 from typing import Callable, Optional
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QPropertyAnimation, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsOpacityEffect,
@@ -11,6 +13,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QStackedWidget,
@@ -89,8 +92,157 @@ _PLACEHOLDERS: dict[PageKey, tuple[str, list[str]]] = {
 }
 
 
+def _account_initials(user: User) -> str:
+    raw = (user.display_name or user.username or "?").strip()
+    parts = [p for p in raw.split() if p]
+    if len(parts) >= 2:
+        return (parts[0][0] + parts[-1][0]).upper()
+    letters = [ch for ch in raw if ch.isalpha()]
+    if len(letters) >= 2:
+        return (letters[0] + letters[1]).upper()
+    return raw[:2].upper()
+
+
+def _make_bell_icon(color_hex: str = "#334155") -> QIcon:
+    pixmap = QPixmap(48, 48)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    pixmap.setDevicePixelRatio(2.0)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(
+        QColor(color_hex),
+        1.9,
+        Qt.PenStyle.SolidLine,
+        Qt.PenCapStyle.RoundCap,
+        Qt.PenJoinStyle.RoundJoin,
+    )
+    painter.setPen(pen)
+    painter.drawLine(QPointF(12.0, 2.8), QPointF(12.0, 4.3))
+
+    bell = QPainterPath()
+    bell.moveTo(12.0, 4.3)
+    bell.cubicTo(8.2, 4.3, 6.2, 7.0, 6.2, 10.6)
+    bell.cubicTo(6.2, 13.5, 5.0, 15.2, 4.2, 16.5)
+    bell.lineTo(19.8, 16.5)
+    bell.cubicTo(19.0, 15.2, 17.8, 13.5, 17.8, 10.6)
+    bell.cubicTo(17.8, 7.0, 15.8, 4.3, 12.0, 4.3)
+    painter.drawPath(bell)
+
+    clapper = QPainterPath()
+    clapper.moveTo(9.8, 16.8)
+    clapper.cubicTo(10.2, 19.6, 13.8, 19.6, 14.2, 16.8)
+    painter.drawPath(clapper)
+    painter.end()
+    return QIcon(pixmap)
+
+
+def _make_logout_icon(color_hex: str = "#DC2626") -> QIcon:
+    pixmap = QPixmap(40, 40)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    pixmap.setDevicePixelRatio(2.0)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(
+        QColor(color_hex),
+        1.8,
+        Qt.PenStyle.SolidLine,
+        Qt.PenCapStyle.RoundCap,
+        Qt.PenJoinStyle.RoundJoin,
+    )
+    painter.setPen(pen)
+
+    door = QPainterPath()
+    door.moveTo(9.5, 3.8)
+    door.lineTo(5.2, 3.8)
+    door.cubicTo(4.4, 3.8, 4.0, 4.2, 4.0, 5.0)
+    door.lineTo(4.0, 15.0)
+    door.cubicTo(4.0, 15.8, 4.4, 16.2, 5.2, 16.2)
+    door.lineTo(9.5, 16.2)
+    painter.drawPath(door)
+
+    painter.drawLine(QPointF(8.2, 10.0), QPointF(16.2, 10.0))
+    arrow = QPainterPath()
+    arrow.moveTo(13.2, 7.0)
+    arrow.lineTo(16.2, 10.0)
+    arrow.lineTo(13.2, 13.0)
+    painter.drawPath(arrow)
+    painter.end()
+    return QIcon(pixmap)
+
+
+def _make_chevron_pixmap(color_hex: str = "#93C5FD") -> QPixmap:
+    pixmap = QPixmap(32, 32)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    pixmap.setDevicePixelRatio(2.0)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(
+        QColor(color_hex),
+        1.8,
+        Qt.PenStyle.SolidLine,
+        Qt.PenCapStyle.RoundCap,
+        Qt.PenJoinStyle.RoundJoin,
+    )
+    painter.setPen(pen)
+    chevron = QPainterPath()
+    chevron.moveTo(4.5, 10.0)
+    chevron.lineTo(8.0, 6.2)
+    chevron.lineTo(11.5, 10.0)
+    painter.drawPath(chevron)
+    painter.end()
+    return pixmap
+
+
+class SidebarAccountButton(QPushButton):
+   
+
+    def __init__(self, user: User, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._user = user
+        self.setObjectName("SidebarAccountButton")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedHeight(54)
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(10, 7, 12, 7)
+        row.setSpacing(10)
+
+        self.avatar_label = QLabel(_account_initials(user))
+        self.avatar_label.setObjectName("SidebarAccountAvatar")
+        self.avatar_label.setFixedSize(34, 34)
+        self.avatar_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.avatar_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+        text_col = QVBoxLayout()
+        text_col.setContentsMargins(0, 0, 0, 0)
+        text_col.setSpacing(1)
+        self.title_label = QLabel(tr("sidebar.account"))
+        self.title_label.setObjectName("SidebarAccountTitle")
+        self.title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.user_label = QLabel(user.username)
+        self.user_label.setObjectName("SidebarAccountUser")
+        self.user_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        text_col.addWidget(self.title_label)
+        text_col.addWidget(self.user_label)
+
+        self.chevron_label = QLabel()
+        self.chevron_label.setObjectName("SidebarAccountChevron")
+        self.chevron_label.setPixmap(_make_chevron_pixmap("#93C5FD"))
+        self.chevron_label.setFixedSize(16, 16)
+        self.chevron_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.chevron_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+        row.addWidget(self.avatar_label)
+        row.addLayout(text_col, 1)
+        row.addWidget(self.chevron_label)
+        self.retranslate()
+
+    def retranslate(self) -> None:
+        self.title_label.setText(tr("sidebar.account"))
+        self.setToolTip(f"{tr('sidebar.account_tooltip')} — {self._user.username}")
+
+
 class MainWindow(QMainWindow):
-    """Primary workstation window displayed after authentication."""
 
     logout_requested = Signal()
     session_expired  = Signal(str)
@@ -128,26 +280,33 @@ class MainWindow(QMainWindow):
                 user, station_name=self._settings.load().station_name
             )
 
-        self.setWindowTitle(f"AgroScan — {user.display_name} ({user.role.value})")
+        self.setWindowTitle(f"AgroScan — {user.display_name}")
         self.resize(1440, 900)
-        self.setMinimumSize(1100, 700)
+        self.setMinimumSize(960, 640)
 
+        self._location_name = os.environ.get("AGROSCAN_LOCATION", "").strip() or "Đà Nẵng"
         self._pages: dict[PageKey, QWidget] = {}
         self._nav_items: dict[PageKey, QListWidgetItem] = {}
         self._current_key: Optional[PageKey] = None
         self._pending_key: Optional[PageKey] = None
         self._is_loading = False
         self._assessment_record: Optional[InspectionRecord] = None
+        self._fade_target: Optional[QWidget] = None
+        self._page_transition_anim: Optional[QPropertyAnimation] = None
 
         self._notice_timer = QTimer(self)
         self._notice_timer.setSingleShot(True)
         self._session_timer = QTimer(self)
         self._session_timer.setInterval(self._SESSION_CHECK_MS)
+        self._clock_timer = QTimer(self)
+        self._clock_timer.setInterval(1000)
 
         self._init_ui()
         self._connect_signals()
         language_manager().language_changed.connect(self._translate_header)
         self._translate_header()
+        self._update_location_time()
+        self._clock_timer.start()
         self._session_timer.start()
         self.navigate_to(PageKey.DASHBOARD)
 
@@ -210,7 +369,7 @@ class MainWindow(QMainWindow):
     def _build_sidebar(self) -> QFrame:
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(260)
+        sidebar.setFixedWidth(248)
 
         layout = QVBoxLayout(sidebar)
         layout.setContentsMargins(24, 32, 24, 24)
@@ -233,25 +392,56 @@ class MainWindow(QMainWindow):
         self._populate_sidebar()
         layout.addWidget(self.navigation, 1)
 
-        demo_badge = QLabel("POSTGRESQL" if isinstance(self._repo, PostgresRepository) else "DEMO MODE")
-        demo_badge.setObjectName("DemoBadge")
-        demo_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(demo_badge)
+        self.account_button = SidebarAccountButton(self._user, sidebar)
+        self.account_menu = QMenu(self)
+        self.account_menu.setObjectName("AccountMenu")
+        self.account_menu.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.account_logout_action = QAction(
+            _make_logout_icon(), tr("header.logout"), self.account_menu
+        )
+        self.account_menu.addAction(self.account_logout_action)
+        layout.addWidget(self.account_button)
         return sidebar
+
+    def _open_account_menu(self) -> None:
+        self.account_menu.setMinimumWidth(self.account_button.width())
+        self.account_menu.adjustSize()
+        menu_height = self.account_menu.sizeHint().height()
+        above_pos = self.account_button.mapToGlobal(QPoint(0, -menu_height - 6))
+        if above_pos.y() < 0:
+            above_pos = self.account_button.mapToGlobal(
+                QPoint(0, self.account_button.height() + 4)
+            )
+        self.account_menu.exec(above_pos)
 
     def _populate_sidebar(self) -> None:
         """Build sidebar items from ``sidebar_specs(role)``; unauthorized items are omitted (D-032)."""
         self.navigation.clear()
         self._nav_items.clear()
+
+        section_font = QFont("Inter")
+        section_font.setPixelSize(15)
+        section_font.setWeight(QFont.Weight.ExtraBold)
+        section_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.8)
+
+        item_font = QFont("Inter")
+        item_font.setPixelSize(14)
+        item_font.setWeight(QFont.Weight.Medium)
+
         current_section: Optional[NavSection] = None
         for spec in sidebar_specs(self._user.role):
             if spec.section != current_section:
+                is_first_section = current_section is None
                 current_section = spec.section
                 header = QListWidgetItem(tr(f"nav.section.{current_section.name}"))
                 header.setFlags(Qt.ItemFlag.NoItemFlags)
-                header.setSizeHint(QSize(0, 34))
+                header.setFont(section_font)
+                header.setForeground(QColor("#FFFFFF"))
+                header.setTextAlignment(Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft)
+                header.setSizeHint(QSize(0, 32 if is_first_section else 42))
                 self.navigation.addItem(header)
             item = QListWidgetItem(tr(f"nav.page.{spec.key.value}"))
+            item.setFont(item_font)
             item.setData(Qt.ItemDataRole.UserRole, spec.key)
             item.setTextAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
             self.navigation.addItem(item)
@@ -273,11 +463,12 @@ class MainWindow(QMainWindow):
         header.setFixedHeight(72)
 
         layout = QHBoxLayout(header)
-        layout.setContentsMargins(32, 0, 32, 0)
-        layout.setSpacing(12)
+        layout.setContentsMargins(24, 0, 24, 0)
+        layout.setSpacing(10)
 
         self.breadcrumb = QLabel("AgroScan")
         self.breadcrumb.setObjectName("Breadcrumb")
+        self.breadcrumb.setMinimumWidth(80)
         layout.addWidget(self.breadcrumb)
         layout.addStretch()
 
@@ -287,38 +478,47 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.notice_label, alignment=Qt.AlignmentFlag.AlignVCenter)
         layout.addSpacing(8)
 
-        self.session_badge = QLabel("●  SESSION ACTIVE")
-        self.session_badge.setObjectName("SessionBadge")
-        self.session_badge.setProperty("state", "active")
-        self.session_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        session_tip = (
-            f"Session ID: {self._auth_session.session_id}\n"
-            f"Station: {self._auth_session.station_name}\n"
-            f"Token: {self._auth_session.masked_token}\n"
-            f"Expires: {self._auth_session.expires_at:%Y-%m-%d %H:%M:%S}"
-        )
-        self.session_badge.setToolTip(session_tip)
-
-        self.user_label = QLabel(self._user.display_name)
-        self.user_label.setObjectName("UserLabel")
-        self.user_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.user_label.setToolTip(f"Signed in as {self._user.username}\n{session_tip}")
-
-        self.role_badge = QLabel(self._user.role.value.upper())
-        self.role_badge.setObjectName("RoleBadge")
-        self.role_badge.setProperty("role", self._user.role.name.lower())
-        self.role_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        self.btn_logout = QPushButton("Logout")
-        self.btn_logout.setObjectName("LogoutButton")
-        self.btn_logout.setFixedHeight(36)
-        self.btn_logout.setCursor(Qt.CursorShape.PointingHandCursor)
-
-        self.language_button = QPushButton("EN / VI")
+        self.language_button = QPushButton("EN  |  VI")
+        self.language_button.setObjectName("LangToggleButton")
+        self.language_button.setFixedHeight(34)
+        self.language_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.language_button.clicked.connect(self._toggle_language)
-        for widget in (self.language_button, self.session_badge, self.user_label, self.role_badge, self.btn_logout):
+
+        self.btn_notification = QPushButton()
+        self.btn_notification.setObjectName("NotificationButton")
+        self.btn_notification.setIcon(_make_bell_icon("#334155"))
+        self.btn_notification.setIconSize(QSize(18, 18))
+        self.btn_notification.setFixedSize(36, 36)
+        self.btn_notification.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        self.location_time_label = QLabel("")
+        self.location_time_label.setObjectName("LocationTimeLabel")
+        self.location_time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sample_time_text = f"{self._location_name}, 88:88:88"
+        self.location_time_label.setMinimumWidth(
+            self.location_time_label.fontMetrics().horizontalAdvance(sample_time_text) + 28
+        )
+
+        self.date_label = QLabel("")
+        self.date_label.setObjectName("DateLabel")
+        self.date_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.date_label.setMinimumWidth(
+            self.date_label.fontMetrics().horizontalAdvance("88/88/8888") + 28
+        )
+
+        for widget in (
+            self.language_button,
+            self.btn_notification,
+            self.location_time_label,
+            self.date_label,
+        ):
             layout.addWidget(widget, alignment=Qt.AlignmentFlag.AlignVCenter)
         return header
+
+    def _update_location_time(self) -> None:
+        now = datetime.now()
+        self.location_time_label.setText(f"{self._location_name}, {now:%H:%M:%S}")
+        self.date_label.setText(f"{now:%d/%m/%Y}")
 
     def _toggle_language(self) -> None:
         cfg = self._settings.load()
@@ -327,8 +527,12 @@ class MainWindow(QMainWindow):
 
     def _translate_header(self, _language: str = "") -> None:
         self.brand_subtitle.setText(tr("header.brand_subtitle"))
-        self.session_badge.setText(tr("header.session_active"))
-        self.btn_logout.setText(tr("header.logout"))
+        self.account_logout_action.setText(tr("header.logout"))
+        self.account_button.retranslate()
+        self.btn_notification.setToolTip(tr("header.notifications_tooltip"))
+        self.language_button.setText(
+            "VI  |  EN" if language_manager().language == "vi" else "EN  |  VI"
+        )
         self.language_button.setToolTip(tr("header.language_tooltip"))
         self._populate_sidebar()
         if self._current_key is not None:
@@ -412,7 +616,9 @@ class MainWindow(QMainWindow):
 
     def _connect_signals(self) -> None:
         self.navigation.itemClicked.connect(self._on_nav_item_clicked)
-        self.btn_logout.clicked.connect(self._on_logout_clicked)
+        self.account_button.clicked.connect(self._open_account_menu)
+        self.account_logout_action.triggered.connect(self._on_logout_clicked)
+        self._clock_timer.timeout.connect(self._update_location_time)
         self._notice_timer.timeout.connect(lambda: self.notice_label.setVisible(False))
         self._session_timer.timeout.connect(lambda: self.verify_auth_session())
 
@@ -432,6 +638,7 @@ class MainWindow(QMainWindow):
 
         intake.session_requested.connect(self._on_session_requested)
         intake.resume_requested.connect(lambda: self.navigate_to(PageKey.LIVE_INSPECTION))
+        intake.history_requested.connect(self._on_box_history_requested)
 
         live.inspection_finished.connect(self._on_inspection_finished)
         live.next_box_scanned.connect(lambda text: self._on_next_box(text, live.show_error))
@@ -446,7 +653,16 @@ class MainWindow(QMainWindow):
         if isinstance(key, PageKey):
             self.navigate_to(key)
 
+    def _on_box_history_requested(self, box_code_text: str) -> None:
+        hist = self.inspection_history_page
+        if hist is not None:
+            hist.search_field.setText(box_code_text)
+            hist.refresh()
+        self.navigate_to(PageKey.INSPECTION_HISTORY)
+
     def _on_review_submitted(self, record: InspectionRecord) -> None:
+        if self.box_intake_page is not None:
+            self.box_intake_page.refresh_catalog_data()
         if record.review is not None:
             self._show_notice(
                 f"✔  Box {record.session.box_code} marked as {record.review.decision.value}"
@@ -552,6 +768,7 @@ class MainWindow(QMainWindow):
         if not self._submit_record(record):
             return
         self.box_intake_page.reset_form()
+        self.box_intake_page.load_order(record.session.order.order_code)
         self.navigate_to(PageKey.BOX_INTAKE)
 
     def _on_session_discarded(self) -> None:
@@ -628,18 +845,41 @@ class MainWindow(QMainWindow):
             self.navigation.clearSelection()
         self.navigation.blockSignals(False)
 
+    def _clear_fade_effect(self) -> None:
+        if self._page_transition_anim is not None:
+            try:
+                self._page_transition_anim.stop()
+            except RuntimeError:
+                pass
+            self._page_transition_anim = None
+        if self._fade_target is not None:
+            try:
+                self._fade_target.setGraphicsEffect(None)
+                self._fade_target.update()
+            except RuntimeError:
+                pass
+            self._fade_target = None
+
     def _fade_to(self, target: QWidget) -> None:
+        self._clear_fade_effect()
         self.page_stack.setCurrentWidget(target)
         effect = QGraphicsOpacityEffect(target)
         target.setGraphicsEffect(effect)
+        self._fade_target = target
         anim = QPropertyAnimation(effect, b"opacity", self)
-        anim.setDuration(240)
-        anim.setStartValue(0.15)
+        anim.setDuration(200)
+        anim.setStartValue(0.2)
         anim.setEndValue(1.0)
         anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        anim.finished.connect(lambda: target.setGraphicsEffect(None))
-        anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
+        anim.finished.connect(self._clear_fade_effect)
         self._page_transition_anim = anim
+        anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 — Qt override
+        # Prevent QGraphicsOpacityEffect offscreen buffer clipping during interactive window stretch
+        if self._fade_target is not None:
+            self._clear_fade_effect()
+        super().resizeEvent(event)
 
     def _show_notice(self, text: str) -> None:
         self.notice_label.setText(text)
@@ -655,10 +895,6 @@ class MainWindow(QMainWindow):
         valid = self._auth.validate_token(self._auth_session.token, now=now)
         if valid is not None:
             return True
-        self.session_badge.setText("✖  SESSION EXPIRED")
-        self.session_badge.setProperty("state", "expired")
-        self.session_badge.style().unpolish(self.session_badge)
-        self.session_badge.style().polish(self.session_badge)
         self.shutdown()
         self._auth.logout(self._auth_session.token)
         self._settings.clear_session_state()
@@ -683,7 +919,9 @@ class MainWindow(QMainWindow):
 
     def shutdown(self) -> None:
         """Release camera, loading animation, and active timers prior to teardown."""
+        self._clear_fade_effect()
         self.loading_screen.stop()
+        self._clock_timer.stop()
         self._notice_timer.stop()
         self._session_timer.stop()
         if self.live_inspection_page is not None:

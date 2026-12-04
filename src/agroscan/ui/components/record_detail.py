@@ -96,9 +96,10 @@ class RecordDetailWidget(QWidget):
         self.det_card = SectionCard(tr("detail.detection"))
         self.detection_summary = QLabel("")
         self.detection_summary.setObjectName("ValueLabel")
+        self.detection_summary.setWordWrap(True)
         self.det_card.body.addWidget(self.detection_summary)
         self.detection_table = DataTable(["Class", "Count", "Ratio", "Limit", "Critical"])
-        self.detection_table.setMinimumHeight(160)
+        self.detection_table.setMinimumHeight(110)
         self.det_card.body.addWidget(self.detection_table)
         layout.addWidget(self.det_card)
 
@@ -130,11 +131,13 @@ class RecordDetailWidget(QWidget):
         # 8. Audit Detail / Chronological Timeline (3.4.5.9)
         self.audit_card = SectionCard(tr("detail.audit"))
         self.audit_filter = QLineEdit()
+        self.audit_filter.setObjectName("FormField")
+        self.audit_filter.setMinimumWidth(0)
         self.audit_filter.setPlaceholderText(tr("detail.audit_filter"))
         self.audit_filter.textChanged.connect(self._filter_audit)
         self.audit_card.body.addWidget(self.audit_filter)
         self.audit_table = DataTable(["Timestamp", "Action", "Actor", "Role", "Details"])
-        self.audit_table.setMinimumHeight(160)
+        self.audit_table.setMinimumHeight(120)
         self.audit_card.body.addWidget(self.audit_table)
         layout.addWidget(self.audit_card)
 
@@ -148,6 +151,7 @@ class RecordDetailWidget(QWidget):
         add_row.setSpacing(8)
         self.note_input = QLineEdit()
         self.note_input.setObjectName("FormField")
+        self.note_input.setMinimumWidth(0)
         self.note_input.setPlaceholderText(tr("detail.notes_placeholder"))
         self.btn_add_note = QPushButton(tr("detail.notes_add"))
         self.btn_add_note.setObjectName("SecondaryButton")
@@ -239,6 +243,7 @@ class RecordDetailWidget(QWidget):
                 ],
                 ordered,
             )
+            self.version_table.fit_height_to_rows(min_height=110, max_height=240)
             prev = next((r for r in self._versions if r.version == record.version - 1), None)
             if prev is not None:
                 obj_delta = record.detection.total_objects - prev.detection.total_objects
@@ -260,22 +265,45 @@ class RecordDetailWidget(QWidget):
         self.reasons_label.setText("\n".join(f"•  {r}" for r in assessment.reasons))
 
         detection = record.detection
+        active_batches = [b for b in record.batches if b.total_images > 0]
+        if len(active_batches) > 1:
+            per_batch_txt = ", ".join(f"B{b.batch_no}: {b.total_objects}" for b in active_batches)
+            batch_part = f" across {len(active_batches)} batches ({per_batch_txt})"
+        elif len(active_batches) == 1:
+            batch_part = " (1 batch)"
+        else:
+            batch_part = ""
         self.detection_summary.setText(
-            f"{detection.total_objects} objects  ·  mean confidence "
+            f"{detection.total_objects} objects{batch_part}  ·  mean confidence "
             f"{fmt_percent(detection.mean_confidence)}"
         )
         criteria = {c.defect_class: c for c in session.product.criteria}
         rows = []
+        seen_classes: set[str] = set()
         for cls, count in detection.class_counts.items():
+            seen_classes.add(cls)
             criterion = criteria.get(cls)
             rows.append([
-                cls.capitalize(),
+                cls.replace("_", " ").capitalize(),
                 str(count),
                 fmt_percent(detection.ratio(cls)),
-                fmt_percent(criterion.max_ratio) if criterion else "—",
+                fmt_percent(criterion.max_ratio) if criterion and not criterion.is_critical else ("0.0%" if criterion else "—"),
                 "Yes" if criterion and criterion.is_critical else "—",
             ])
+        for rule_code, criterion in criteria.items():
+            if rule_code in seen_classes:
+                continue
+            measured_ratio = assessment.defect_ratios.get(rule_code, 0.0)
+            est_count = round(measured_ratio * detection.total_objects)
+            rows.append([
+                f"Rule: {rule_code}",
+                str(est_count),
+                fmt_percent(measured_ratio),
+                "0.0% (Exclusion)" if criterion.is_critical else fmt_percent(criterion.max_ratio),
+                "Yes" if criterion.is_critical else "No",
+            ])
         self.detection_table.set_rows(rows)
+        self.detection_table.fit_height_to_rows(min_height=110, max_height=260)
 
         self.deep_card.setVisible(record.deep_analysis is not None)
         if record.deep_analysis is not None:
@@ -307,6 +335,7 @@ class RecordDetailWidget(QWidget):
                 for ev in audit_events
             ]
         )
+        self.audit_table.fit_height_to_rows(min_height=120, max_height=280)
 
         # Attributed Notes (3.4.5.9)
         self._filter_audit(self.audit_filter.text())

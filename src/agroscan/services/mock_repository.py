@@ -20,6 +20,7 @@ from agroscan.models.inspection_models import (
     AuditEvent,
     BoxCode,
     BoxZone,
+    DatabaseReportSnapshot,
     DefectCriterion,
     EvidenceImage,
     InspectionRecord,
@@ -251,6 +252,14 @@ class MockRepository:
         """
         box_code = BoxCode.parse(text)
         order = self.orders.get(box_code.order_code)
+        if order is None:
+            needle = box_code.order_code.upper()
+            order = next(
+                (o for k, o in self.orders.items() if k.upper() == needle or o.order_code.upper() == needle),
+                None,
+            )
+            if order is not None and order.order_code != box_code.order_code:
+                box_code = BoxCode(order.order_code, box_code.box_number, box_code.total_boxes)
         if order is None:
             raise ValueError(f"Order {box_code.order_code} was not found.")
         if order.total_boxes != box_code.total_boxes:
@@ -487,8 +496,225 @@ class MockRepository:
             summaries.append(summary)
         return summaries
 
-    def sample_progress(self) -> list[OrderSummary]:
-        return self.order_summaries()
+    def sample_progress(self, product_code: Optional[str] = None) -> list[OrderSummary]:
+        summaries = self.order_summaries(product_code=product_code)
+        for s in summaries:
+            s.required_boxes = s.order.total_boxes
+        return summaries
+
+    def report_snapshot(
+        self,
+        product_code: Optional[str] = None,
+        start: Optional[date] = None,
+        end: Optional[date] = None,
+    ) -> DatabaseReportSnapshot:
+        """Synthesize a v1.2-compatible report snapshot from in-memory Demo state."""
+        summaries = self.sample_progress(product_code=product_code)
+        filtered = self.filter_records(product_code=product_code, start=start, end=end)
+        total_boxes = sum(o.total_boxes for o in self.orders.values())
+        total_images = sum(len(r.evidence) for r in self.records)
+        total_units = sum(r.detection.total_objects for r in self.records)
+        total_rules = sum(len(p.criteria) for p in self.products)
+        total_audits = sum(len(r.audit_trail) for r in self.records) + len(self.export_history)
+
+        table_counts = [
+            ("users", "BASE TABLE", len(self.users), "Workstation accounts & reviewer privileges (RBAC)"),
+            ("products", "BASE TABLE", len(self.products), "Agricultural & aquatic product catalog"),
+            ("inspection_profiles", "BASE TABLE", len(self.products), "Versioned product profiles & detector settings"),
+            ("quality_rules", "BASE TABLE", total_rules, "Defect ratio & zero-tolerance exclusion rules"),
+            ("sampling_rules", "BASE TABLE", 1, "Verified AQL lot sampling lookup cells (n, Ac, Re)"),
+            ("orders", "BASE TABLE", len(self.orders), "Imported purchase/shipment orders"),
+            ("lots", "BASE TABLE", len(self.orders), "Shipment lots, declared boxes & locked sampling plans"),
+            ("boxes", "BASE TABLE", total_boxes, "Physical box register & UUID scan tokens"),
+            ("sample_selections", "BASE TABLE", total_boxes, "Sampled box slots & authorized replacements"),
+            ("inspections", "BASE TABLE", len(self.records), "Versioned inspection attempts & Maker-Checker reviews"),
+            ("inspection_batches", "BASE TABLE", len(self.records), "Physical sub-batches per inspection attempt"),
+            ("inspection_images", "BASE TABLE", total_images, "Immutable original & count images with SHA-256"),
+            ("observed_products", "BASE TABLE", total_units, "Detected physical units & per-rule AI/review findings"),
+            ("lot_decisions", "BASE TABLE", 0, "RSA-PSS/SHA-256 signed lot manifests & outcomes"),
+            ("audit_logs", "BASE TABLE", total_audits, "Immutable chronological audit & provenance log"),
+            ("current_selections", "VIEW", total_boxes, "Active non-replaced sample slots for latest plan revision"),
+            ("latest_lot_decisions", "VIEW", 0, "Most recent signed lot decision per lot"),
+            ("box_rule_counts", "VIEW", len(self.records) * max(1, total_rules // max(1, len(self.products))), "Distinct counted units & rule violations per inspection"),
+        ]
+
+        lot_rows = []
+        selection_rows = []
+        for s in summaries:
+            o = s.order
+            lot_rows.append({
+                "lot_id": o.lot_id or 0,
+                "order_code": o.order_code,
+                "lot_code": o.lot_code or "LOT-01",
+                "container_ref": "DEMO",
+                "product_code": o.product.code,
+                "product_name": o.product.name,
+                "category": o.product.category,
+                "supplier": o.supplier,
+                "customer": "Demo Buyer",
+                "declared_boxes": o.total_boxes,
+                "plan_status": "Demo (100% boxes)",
+                "plan_version": 1,
+                "sample_n": s.sample_size,
+                "aql_spec": "Demo full-lot inspection",
+                "ac": 0,
+                "re": 1,
+                "active_slots": s.sample_size,
+                "passed_slots": s.passed,
+                "failed_slots": s.failed,
+                "pending_slots": max(0, s.pending - s.reinspect),
+                "reinspect_slots": s.reinspect,
+                "draft_slots": s.in_progress,
+                "unstarted_slots": s.remaining,
+                "total_attempts": len([r for r in self.records if r.session.order.order_code == o.order_code]),
+                "completion_pct": s.completion_rate,
+                "sampling_rec": o.sampling_recommendation or "—",
+                "decision_version": o.decision_version,
+                "signed_outcome": o.lot_outcome or "—",
+                "override_reason": o.override_reason or "",
+                "signer": "—",
+                "signed_at": None,
+            })
+            for box_no in range(1, o.total_boxes + 1):
+                bc = BoxCode(o.order_code, box_no, o.total_boxes)
+                selection_rows.append({
+                    "order_code": o.order_code,
+                    "lot_code": o.lot_code or "LOT-01",
+                    "box_number": box_no,
+                    "box_code": f"BOX-{box_no:04d}",
+                    "qr_label": bc.text,
+                    "scan_token": "—",
+                    "selection_id": box_no,
+                    "plan_version": "r1",
+                    "slot_no": str(box_no),
+                    "is_active": "Yes",
+                    "replaces_id": "—",
+                    "reason": "—",
+                    "selected_at": o.created_at,
+                })
+
+        attempt_rows = []
+        evidence_rows = []
+        for r in filtered:
+            db_state = (
+                "reviewed" if (r.review and r.review.decision != ReviewerDecision.RE_INSPECT)
+                else "reinspect" if (r.review and r.review.decision == ReviewerDecision.RE_INSPECT)
+                else "submitted" if r.status == SessionStatus.PENDING_REVIEW
+                else "draft"
+            )
+            box_res = (
+                "conforming" if (r.review and r.review.decision == ReviewerDecision.PASS)
+                else "nonconforming" if (r.review and r.review.decision == ReviewerDecision.FAIL)
+                else "—"
+            )
+            attempt_rows.append({
+                "inspection_id": r.session_id,
+                "attempt_no": f"v{r.version}",
+                "previous_id": "—",
+                "order_code": r.session.order.order_code,
+                "lot_code": r.session.order.lot_code or "LOT-01",
+                "slot_no": r.session.box_code.box_number,
+                "box_qr": r.session.box_code.text,
+                "product_code": r.session.product.code,
+                "product_name": r.session.product.name,
+                "inspector": r.session.inspector,
+                "station_code": r.session.station,
+                "db_state": db_state,
+                "whole_box_confirmed": "Yes" if r.whole_box_confirmed else "No",
+                "batch_count": 1 if r.evidence else 0,
+                "image_count": len(r.evidence),
+                "counted_units": r.detection.total_objects,
+                "rule_summary": ", ".join(f"{k}: {v}" for k, v in r.detection.class_counts.items()) or "—",
+                "machine_outcome": r.assessment.recommendation.value.lower(),
+                "reviewer": r.review.reviewer if r.review else "—",
+                "box_result": box_res,
+                "final_outcome": r.review.decision.value if r.review else f"AI: {r.assessment.recommendation.value}",
+                "in_signed_manifest": "No",
+                "started_at": r.session.started_at,
+                "submitted_at": r.session.started_at,
+                "reviewed_at": r.review.reviewed_at if r.review else None,
+                "review_note": r.review.notes if r.review else "",
+            })
+            for idx, ev in enumerate(r.evidence, start=1):
+                is_cnt = idx == len(r.evidence)
+                evidence_rows.append({
+                    "inspection_id": r.session_id,
+                    "box_qr": r.session.box_code.text,
+                    "batch_no": 1,
+                    "coverage_note": ev.zone.value if ev.zone else "demo",
+                    "image_id": idx,
+                    "is_count_image": "Yes" if is_cnt else "No",
+                    "source_kind": ev.source_kind,
+                    "usage_context": "demo",
+                    "dimensions": f"{ev.width_px}x{ev.height_px}" if ev.width_px else "—",
+                    "counted_units": r.detection.total_objects if is_cnt else 0,
+                    "warnings": "Demo simulation",
+                    "captured_at": ev.captured_at,
+                    "object_key": ev.relative_path or "(in-memory)",
+                    "sha256": ev.sha256 or "",
+                })
+
+        catalog_rule_rows = []
+        for p in self.products:
+            if product_code and p.code.upper() != product_code.strip().upper():
+                continue
+            for c in p.criteria or [DefectCriterion("—", 0.0)]:
+                catalog_rule_rows.append({
+                    "product_code": p.code,
+                    "product_name": p.name,
+                    "category": p.category,
+                    "profile_version": "v1",
+                    "reference": f"Demo profile / {p.code}",
+                    "approved": "Yes",
+                    "rule_code": c.defect_class,
+                    "rule_type": "exclusion" if c.is_critical else "ratio",
+                    "operator": "—" if c.is_critical else c.operator,
+                    "limit_ratio": "0.0% (Exclusion)" if c.is_critical else f"{c.max_ratio * 100:.1f}%",
+                    "source_clause": "DEMO",
+                })
+
+        user_rows = [
+            {
+                "login": u.username,
+                "effective_role": u.role.value,
+                "db_role": "inspector" if u.role == Role.REVIEWER else u.role.name.lower(),
+                "can_review": "Yes" if u.role == Role.REVIEWER else "No",
+                "active": "Active" if u.is_active else "Disabled",
+            }
+            for u in self.users
+        ]
+        audit_rows = [
+            {
+                "id": idx,
+                "occurred_at": ev.timestamp,
+                "actor": ev.actor,
+                "role": ev.role,
+                "action": ev.action,
+                "target_type": "inspection",
+                "target_key": r.session_id,
+            }
+            for idx, (r, ev) in enumerate(
+                [(rec, e) for rec in filtered for e in rec.audit_trail][:100], start=1
+            )
+        ]
+
+        return DatabaseReportSnapshot(
+            backend_mode="Demo Mode (In-Memory)",
+            schema_name="agroscan (simulated v1.2)",
+            table_counts=table_counts,
+            lot_rows=lot_rows,
+            selection_rows=selection_rows,
+            attempt_rows=attempt_rows,
+            evidence_rows=evidence_rows,
+            catalog_rule_rows=catalog_rule_rows,
+            sampling_rule_rows=[{
+                "id": 1, "edition": "DEMO", "level_code": "FULL", "aql": 2.5,
+                "n_min": 1, "n_max": 9999, "sample_n": 10, "ac": 0, "re": 1, "status": "demo",
+            }],
+            decision_rows=[],
+            user_rows=user_rows,
+            audit_rows=audit_rows,
+        )
 
     def daily_outcomes(
         self, start: date, end: date, product_code: Optional[str] = None
@@ -553,10 +779,12 @@ class MockRepository:
         now = datetime.now()
         banana, apple, mango = self.products
         for code, product, supplier, boxes, qty, days_ago in [
-            ("DH00121", banana, "Green Valley Farm",    10, 240, 6),
-            ("DH00122", apple,  "Da Lat Orchard Co.",    6, 150, 4),
-            ("DH00123", banana, "Mekong Fresh Supply",  10, 250, 1),
-            ("DH00124", mango,  "Cam Ranh Mango Coop",   8, 180, 0),
+            ("DH00121", banana, "Green Valley Farm",     10, 240, 6),
+            ("DH00122", apple,  "Da Lat Orchard Co.",     6, 150, 4),
+            ("DH00123", banana, "Mekong Fresh Supply",   10, 250, 1),
+            ("DH00124", mango,  "Cam Ranh Mango Coop",    8, 180, 0),
+            ("DH101",   banana, "Highland Organic Farm",  8, 192, 2),
+            ("DH102",   apple,  "Phu Yen Fresh Fruit",    6, 144, 0),
         ]:
             self.orders[code] = Order(code, product, supplier, boxes, qty, now - timedelta(days=days_ago))
 

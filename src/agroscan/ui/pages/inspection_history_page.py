@@ -13,13 +13,11 @@ from PySide6.QtWidgets import (
     QDateEdit,
     QFileDialog,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
-    QScrollArea,
-    QSplitter,
-    QVBoxLayout,
     QWidget,
 )
 
@@ -37,13 +35,13 @@ except ImportError:
     DEFAULT_EXPORTS_DIR = Path.cwd() / "exports"
     export_inspection_record_pdf = None  # type: ignore[assignment]
 from agroscan.ui.components.data_table import DataTable
-from agroscan.ui.components.page_layout import PageHeader, SectionCard
+from agroscan.ui.components.page_layout import PageHeader, ScrollPage, SectionCard, make_hint
 from agroscan.ui.components.record_detail import RecordDetailWidget
 from agroscan.ui.formatting import final_result_text, fmt_datetime, fmt_status
 
 
-class InspectionHistoryPage(QWidget):
-    """Searchable master-detail explorer with Versioned History, Date/Outcome filters,
+class InspectionHistoryPage(ScrollPage):
+    """Vertical scrollable history explorer with Versioned History, Date/Outcome filters,
     Audit Trail timeline, and interactive Attributed Notes.
     """
 
@@ -56,8 +54,7 @@ class InspectionHistoryPage(QWidget):
         current_user: Optional[User] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
-        super().__init__(parent)
-        self.setObjectName("InspectionHistoryPage")
+        super().__init__("InspectionHistoryPage", parent)
         self._repo = repo
         self._settings = settings or AppSettings()
         self._current_user = current_user
@@ -68,53 +65,55 @@ class InspectionHistoryPage(QWidget):
         self.refresh()
 
     def _init_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(40, 32, 40, 28)
-        root.setSpacing(16)
-
         self.header = PageHeader(tr("history.title"), tr("history.subtitle"), is_mock=False)
-        root.addWidget(self.header)
+        self.body.addWidget(self.header)
 
-        # Search & Advanced Filter Card (3.4.5.9)
+        # 1. Search & Advanced Filter Card (3.4.5.9)
         self.filter_card = SectionCard(tr("history.filter_card"))
 
         row1 = QHBoxLayout()
         row1.setSpacing(10)
         self.search_field = QLineEdit()
         self.search_field.setObjectName("FormField")
+        self.search_field.setMinimumWidth(0)
         self.search_field.setPlaceholderText(tr("history.search_placeholder"))
         row1.addWidget(self.search_field, 2)
 
         self.product_combo = QComboBox()
         self.product_combo.setObjectName("FormCombo")
-        self.product_combo.setMinimumWidth(150)
-        row1.addWidget(self.product_combo)
-
         self.status_combo = QComboBox()
         self.status_combo.setObjectName("FormCombo")
-        self.status_combo.setMinimumWidth(145)
         self.status_combo.addItem(tr("history.all_statuses"), userData=None)
         for st in SessionStatus:
             self.status_combo.addItem(fmt_status(st.value), userData=st)
-        row1.addWidget(self.status_combo)
 
         self.outcome_combo = QComboBox()
         self.outcome_combo.setObjectName("FormCombo")
-        self.outcome_combo.setMinimumWidth(145)
         self.outcome_combo.addItem(tr("history.all_outcomes"), userData=None)
         for outcome_val in ("Pass", "Fail", "Re-inspect", "Needs Review"):
             self.outcome_combo.addItem(outcome_val, userData=outcome_val)
-        row1.addWidget(self.outcome_combo)
+
+        for combo in (self.product_combo, self.status_combo, self.outcome_combo):
+            combo.setMinimumWidth(80)
+            combo.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+            )
+            combo.setMinimumContentsLength(5)
+            row1.addWidget(combo, 1)
         self.filter_card.body.addLayout(row1)
 
         row2 = QHBoxLayout()
         row2.setSpacing(10)
         self.view_mode_combo = QComboBox()
         self.view_mode_combo.setObjectName("FormCombo")
-        self.view_mode_combo.setMinimumWidth(155)
+        self.view_mode_combo.setMinimumWidth(90)
+        self.view_mode_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.view_mode_combo.setMinimumContentsLength(6)
         self.view_mode_combo.addItem(tr("history.view.all"), userData="all")
         self.view_mode_combo.addItem(tr("history.view.grouped"), userData="grouped")
-        row2.addWidget(self.view_mode_combo)
+        row2.addWidget(self.view_mode_combo, 1)
 
         self.date_filter_check = QCheckBox(tr("history.date_filter"))
         self.date_filter_check.setChecked(False)
@@ -135,65 +134,62 @@ class InspectionHistoryPage(QWidget):
         self.end_date_edit.setDate(QDate.currentDate())
         self.end_date_edit.setEnabled(False)
         row2.addWidget(self.end_date_edit)
+        self.filter_card.body.addLayout(row2)
 
-        row2.addStretch()
+        row3 = QHBoxLayout()
+        row3.setSpacing(10)
+        self.notice_label = QLabel("")
+        self.notice_label.setObjectName("HintLabel")
+        self.notice_label.setWordWrap(True)
+        self.notice_label.setMinimumWidth(0)
+        row3.addWidget(self.notice_label, 1)
 
         self.btn_clear = QPushButton(tr("history.reset"))
         self.btn_clear.setObjectName("SecondaryButton")
         self.btn_clear.setFixedHeight(38)
         self.btn_clear.setCursor(Qt.CursorShape.PointingHandCursor)
-        row2.addWidget(self.btn_clear)
+        row3.addWidget(self.btn_clear)
 
         self.btn_export_cert = QPushButton(tr("history.export_cert"))
         self.btn_export_cert.setObjectName("PrimaryButton")
         self.btn_export_cert.setFixedHeight(38)
         self.btn_export_cert.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_export_cert.setVisible(export_inspection_record_pdf is not None)
-        row2.addWidget(self.btn_export_cert)
-        self.filter_card.body.addLayout(row2)
+        row3.addWidget(self.btn_export_cert)
+        self.filter_card.body.addLayout(row3)
+        self.body.addWidget(self.filter_card)
 
-        self.notice_label = QLabel("")
-        self.notice_label.setObjectName("HintLabel")
-        self.filter_card.body.addWidget(self.notice_label)
-        root.addWidget(self.filter_card)
-
-        # Master-detail splitter
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setObjectName("HistorySplitter")
-        splitter.setChildrenCollapsible(False)
-
-        left_panel = QWidget()
-        left_layout = QVBoxLayout(left_panel)
-        left_layout.setContentsMargins(0, 0, 0, 0)
+        # 2. Full-width Sessions Table Card (top of vertical master-detail flow)
+        self.sessions_card = SectionCard()
         self.count_label = QLabel("0 SESSIONS")
         self.count_label.setObjectName("FormSectionTitle")
-        left_layout.addWidget(self.count_label)
+        self.scroll_hint_label = make_hint(tr("history.scroll_hint"))
+        self.scroll_hint_label.setMinimumWidth(0)
+        self.sessions_card.body.addWidget(self.count_label)
+        self.sessions_card.body.addWidget(self.scroll_hint_label)
+
         self.history_table = DataTable(self._table_headers())
-        left_layout.addWidget(self.history_table)
-        splitter.addWidget(left_panel)
+        h_header = self.history_table.horizontalHeader()
+        h_header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        h_header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        h_header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        h_header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        h_header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        h_header.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        h_header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        self.sessions_card.body.addWidget(self.history_table)
+        self.body.addWidget(self.sessions_card)
 
-        detail_scroll = QScrollArea()
-        detail_scroll.setObjectName("PageScrollArea")
-        detail_scroll.setWidgetResizable(True)
-        detail_content = QWidget()
-        detail_content.setObjectName("ScrollContent")
-        detail_layout = QVBoxLayout(detail_content)
-        detail_layout.setContentsMargins(4, 0, 12, 0)
-        detail_layout.setSpacing(18)
-
+        # 3. Full-width Selected Session Detail below the table
         self.empty_label = QLabel(tr("history.empty"))
         self.empty_label.setObjectName("PageSubtitle")
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        detail_layout.addWidget(self.empty_label)
+        self.empty_label.setWordWrap(True)
+        self.body.addWidget(self.empty_label)
 
         self.detail_widget = RecordDetailWidget(role=self._current_user.role if self._current_user else None)
-        detail_layout.addWidget(self.detail_widget)
-        detail_layout.addStretch()
-
-        detail_scroll.setWidget(detail_content)
-        splitter.addWidget(detail_scroll)
-        splitter.setSizes([590, 730])
-        root.addWidget(splitter, 1)
+        self.body.addWidget(self.detail_widget)
+        self.body.addStretch()
 
         self.search_field.textChanged.connect(lambda _: self._apply_filters())
         self.product_combo.currentIndexChanged.connect(lambda _: self._apply_filters())
@@ -233,6 +229,7 @@ class InspectionHistoryPage(QWidget):
         self.date_filter_check.setText(tr("history.date_filter"))
         self.btn_clear.setText(tr("history.reset"))
         self.btn_export_cert.setText(tr("history.export_cert"))
+        self.scroll_hint_label.setText(tr("history.scroll_hint"))
         self.empty_label.setText(tr("history.empty"))
         self.view_mode_combo.setItemText(0, tr("history.view.all"))
         self.view_mode_combo.setItemText(1, tr("history.view.grouped"))
@@ -347,6 +344,7 @@ class InspectionHistoryPage(QWidget):
             ],
             self._records,
         )
+        self.history_table.fit_height_to_rows(min_height=150, max_height=300)
         if self._records:
             self.history_table.selectRow(0)
         self._on_selection_changed()
@@ -381,6 +379,7 @@ class InspectionHistoryPage(QWidget):
         try:
             self._repo.add_attributed_note(session_id, author, role, text)
             self.notice_label.setText(f"✔  Attributed note saved by {author} ({role}).")
+            self.notice_label.setVisible(True)
             # Refresh current detail view
             current = self.selected_record()
             if current is not None:
@@ -393,6 +392,7 @@ class InspectionHistoryPage(QWidget):
                 self.detail_widget.set_record(updated_rec, versions=updated_versions)
         except ValueError as exc:
             self.notice_label.setText(f"⚠  {exc}")
+            self.notice_label.setVisible(True)
 
     def export_selected_certificate(
         self, output_path: Optional[Union[Path, str]] = None
@@ -409,6 +409,7 @@ class InspectionHistoryPage(QWidget):
         if hasattr(self._repo, "record_export"):
             self._repo.record_export("Certificate PDF", str(out), record.session_id)
         self.notice_label.setText(f"✔  Exported certificate for {record.session_id} to {out}")
+        self.notice_label.setVisible(True)
         self.certificate_exported.emit(str(out))
         return out
 

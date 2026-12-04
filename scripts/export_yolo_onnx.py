@@ -157,20 +157,39 @@ def build_yolov8_baseline_onnx() -> bytes:
       probability channels (`[1, 3, 400]`) and pads `8000` inactive anchors to emit
       standard YOLOv8 `output0` of shape `float32[1, 7, 8400]`.
     """
-    # 1. Color-to-class 1x1 convolution weights: shape (out_C=3, in_C=3, kH=1, kW=1)
-    # Input channels: R (0), G (1), B (2) in [0, 1]
-    # Fresh:   strong +G, strong -R, mild -B
-    # Bruised: +R, strong +G, strong -B (amber/orange/brown)
-    # Rotten:  strong +R, strong -G, -B (crimson/rot)
-    w_cls = np.array(
+    # 1. Two-layer 1x1 Conv MLP (`Conv(3->6) -> Relu -> Conv(6->3) -> Sigmoid`)
+    # Separates vibrant high-brightness produce (green, yellow, orange, red, purple -> fresh)
+    # from dull medium-brightness oxidized brown (-> bruised) and dark necrotic decay (-> rotten),
+    # while rejecting dark crate backgrounds and neutral gray/white surfaces.
+    # Hidden units on RGB in [0, 1]:
+    #   h0: bright green produce
+    #   h1: bright yellow / orange produce (high R+G, bounded away from dull brown)
+    #   h2: bright red produce (high R, bounded away from dark rot)
+    #   h3: purple / plum / grape produce
+    #   h4: warm yellow-brown envelope (active on both bruised brown and bright orange)
+    #   h5: warm red-dark envelope (active on both dark rot and bright red)
+    w_h = np.array(
         [
-            [[-12.0], [14.0], [-3.0]],   # class 0: fresh
-            [[6.0], [12.0], [-16.0]],    # class 1: bruised
-            [[14.0], [-20.0], [-6.0]],   # class 2: rotten
+            [[-6.0], [10.0], [-4.0]],    # h0: fresh green (sums to 0 -> gray-invariant)
+            [[6.5], [6.5], [-13.0]],     # h1: fresh yellow/orange (sums to 0)
+            [[12.0], [-6.0], [-6.0]],    # h2: fresh bright red (sums to 0, high bias)
+            [[5.0], [-8.0], [3.0]],      # h3: fresh purple/grape (sums to 0)
+            [[8.0], [5.0], [-13.0]],     # h4: brown+orange base (sums to 0)
+            [[12.0], [-6.0], [-6.0]],    # h5: rot+red base (sums to 0, low bias)
         ],
         dtype=np.float32,
-    ).reshape(3, 3, 1, 1)
-    b_cls = np.array([-4.2, -8.5, -4.5], dtype=np.float32)
+    ).reshape(6, 3, 1, 1)
+    b_h = np.array([-1.4, -4.6, -4.2, -0.9, -1.2, -0.58], dtype=np.float32)
+
+    w_cls = np.array(
+        [
+            [[3.5], [3.5], [3.5], [4.0], [0.0], [0.0]],       # class 0: fresh
+            [[-4.0], [-9.0], [-4.0], [-3.0], [3.4], [0.0]],   # class 1: bruised (h4 without h1)
+            [[-4.0], [-6.0], [-28.0], [-4.0], [0.0], [7.5]],  # class 2: rotten (h5 without h2)
+        ],
+        dtype=np.float32,
+    ).reshape(3, 6, 1, 1)
+    b_cls = np.array([-2.6, -2.8, -2.2], dtype=np.float32)
 
     # 2. Precomputed 20x20 anchor grid boxes [cx, cy, w, h] in 640x640 pixel space
     grid_y, grid_x = np.meshgrid(
@@ -191,6 +210,8 @@ def build_yolov8_baseline_onnx() -> bytes:
     pad_8000 = np.zeros((1, 7, 8000), dtype=np.float32)
 
     initializers = [
+        _make_tensor_initializer("w_h", w_h),
+        _make_tensor_initializer("b_h", b_h),
         _make_tensor_initializer("w_cls", w_cls),
         _make_tensor_initializer("b_cls", b_cls),
         _make_tensor_initializer("boxes_400", boxes_400),
@@ -208,7 +229,20 @@ def build_yolov8_baseline_onnx() -> bytes:
         ),
         _make_node(
             "Conv",
-            inputs=["pooled_20x20", "w_cls", "b_cls"],
+            inputs=["pooled_20x20", "w_h", "b_h"],
+            outputs=["hidden_pre"],
+            name="hidden_conv",
+            attrs=[_attr_ints("kernel_shape", [1, 1]), _attr_ints("strides", [1, 1])],
+        ),
+        _make_node(
+            "Relu",
+            inputs=["hidden_pre"],
+            outputs=["hidden_act"],
+            name="hidden_relu",
+        ),
+        _make_node(
+            "Conv",
+            inputs=["hidden_act", "w_cls", "b_cls"],
             outputs=["logits_20x20"],
             name="cls_conv",
             attrs=[_attr_ints("kernel_shape", [1, 1]), _attr_ints("strides", [1, 1])],

@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Optional
 
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QWidget
+from PySide6.QtWidgets import QGridLayout, QHeaderView, QLabel, QWidget
 
 from agroscan.services.i18n import language_manager, tr
 from agroscan.services.mock_repository import MockRepository
+from agroscan.ui.components.analytics_charts import (
+    AnalyticsCard,
+    DailyTrendChart,
+    LotProgressChart,
+    LotProgressItem,
+    ResponsiveChartRow,
+    ResponsiveKpiGrid,
+)
 from agroscan.ui.components.data_table import DataTable
 from agroscan.ui.components.page_layout import PageHeader, ScrollPage, SectionCard
-from agroscan.ui.components.stat_card_widget import StatCardWidget
 from agroscan.ui.formatting import final_result_text, fmt_datetime, fmt_status
 
 
@@ -33,14 +40,13 @@ class DashboardPage(ScrollPage):
         self.header = PageHeader(tr("dashboard.title"), tr("dashboard.subtitle"), is_mock=False)
         self.body.addWidget(self.header)
 
-        self._cards_grid = QGridLayout()
-        self._cards_grid.setSpacing(24)
-        self.body.addLayout(self._cards_grid)
+        self.kpi_grid = ResponsiveKpiGrid(breakpoint_px=740)
+        self.body.addWidget(self.kpi_grid)
 
         # Review Status Breakdown (3.4.5.2)
         self.review_status_card = SectionCard(tr("dashboard.review_status_section"))
-        pills_row = QHBoxLayout()
-        pills_row.setSpacing(12)
+        pills_grid = QGridLayout()
+        pills_grid.setSpacing(10)
         self.pill_pending = QLabel("")
         self.pill_pending.setObjectName("ReviewPill")
         self.pill_pending.setProperty("kind", "pending")
@@ -53,23 +59,46 @@ class DashboardPage(ScrollPage):
         self.pill_failed = QLabel("")
         self.pill_failed.setObjectName("ReviewPill")
         self.pill_failed.setProperty("kind", "failed")
-        for pill in (self.pill_pending, self.pill_reinspect, self.pill_passed, self.pill_failed):
-            pills_row.addWidget(pill)
-        pills_row.addStretch()
-        self.review_status_card.body.addLayout(pills_row)
+        for idx, pill in enumerate((self.pill_pending, self.pill_reinspect, self.pill_passed, self.pill_failed)):
+            pill.setWordWrap(True)
+            pill.setMinimumWidth(0)
+            pills_grid.addWidget(pill, idx // 4, idx % 4)
+            pills_grid.setColumnStretch(idx % 4, 1)
+        self.review_status_card.body.addLayout(pills_grid)
         self.body.addWidget(self.review_status_card)
+
+        # Trends & Order Sampling Progress Charts (3.5.5.2)
+        self.trend_chart_card = AnalyticsCard(tr("dashboard.trend_chart_section"))
+        self.trend_chart = DailyTrendChart(height=232)
+        self.trend_chart_card.body.addWidget(self.trend_chart)
+
+        self.progress_chart_card = AnalyticsCard(tr("dashboard.progress_chart_section"))
+        self.progress_chart = LotProgressChart(max_visible=6, min_height=232, auto_height=False)
+        self.progress_chart_card.body.addWidget(self.progress_chart)
+
+        self.charts_row = ResponsiveChartRow(
+            self.trend_chart_card,
+            self.progress_chart_card,
+            left_stretch=6,
+            right_stretch=5,
+            breakpoint_px=860,
+        )
+        self.body.addWidget(self.charts_row)
 
         # Order Progress Table (3.4.5.2)
         self.order_card = SectionCard(tr("dashboard.order_progress_section"))
         self.order_progress_table = DataTable(self._order_headers())
-        self.order_progress_table.setMinimumHeight(230)
+        o_header = self.order_progress_table.horizontalHeader()
+        for col_idx in (0, 3, 4, 5, 6, 7, 8, 9):
+            o_header.setSectionResizeMode(col_idx, QHeaderView.ResizeMode.ResizeToContents)
+        self.order_progress_table.setMinimumHeight(180)
         self.order_card.body.addWidget(self.order_progress_table)
         self.body.addWidget(self.order_card)
 
         # Recent Activity Table
         self.recent_card = SectionCard(tr("dashboard.recent_section"))
         self.recent_table = DataTable(self._recent_headers())
-        self.recent_table.setMinimumHeight(300)
+        self.recent_table.setMinimumHeight(220)
         self.recent_card.body.addWidget(self.recent_table)
         self.body.addWidget(self.recent_card)
         self.body.addStretch()
@@ -115,6 +144,8 @@ class DashboardPage(ScrollPage):
             title_lbl = card.findChild(QLabel, "FormSectionTitle")
             if title_lbl is not None:
                 title_lbl.setText(tr(key).upper())
+        self.trend_chart_card.set_title(tr("dashboard.trend_chart_section"))
+        self.progress_chart_card.set_title(tr("dashboard.progress_chart_section"))
         self.order_progress_table.setHorizontalHeaderLabels(self._order_headers())
         self.recent_table.setHorizontalHeaderLabels(self._recent_headers())
         self.refresh()
@@ -152,18 +183,23 @@ class DashboardPage(ScrollPage):
                 tr("dashboard.kpi.confirmed"),
             ),
         ]
-        while self._cards_grid.count():
-            widget = self._cards_grid.takeAt(0).widget()
-            if widget:
-                widget.deleteLater()
-        for col, (title, value, note) in enumerate(stats):
-            self._cards_grid.addWidget(StatCardWidget(title, value, note), 0, col)
+        self.kpi_grid.set_stats(stats)
 
         # Review status breakdown pills
         self.pill_pending.setText(tr("dashboard.review_status.pending", n=pending_first))
         self.pill_reinspect.setText(tr("dashboard.review_status.reinspect", n=reinspect_total))
         self.pill_passed.setText(tr("dashboard.review_status.passed", n=passed_total))
         self.pill_failed.setText(tr("dashboard.review_status.failed", n=failed_total))
+
+        # 7-day daily outcome trend & order sampling progress charts
+        daily_7d = self._repo.daily_outcomes(
+            start=today - timedelta(days=6),
+            end=today,
+        )
+        self.trend_chart.set_data(daily_7d)
+        self.progress_chart.set_items(
+            [LotProgressItem.from_order_summary(s) for s in summaries]
+        )
 
         # Order progress table
         self.order_progress_table.set_rows(
@@ -185,6 +221,7 @@ class DashboardPage(ScrollPage):
             ],
             summaries,
         )
+        self.order_progress_table.fit_height_to_rows(min_height=160, max_height=280)
 
         # Recent activity table
         recent = sorted(all_recs, key=lambda r: r.session.started_at, reverse=True)[:self._RECENT_LIMIT]
@@ -202,6 +239,7 @@ class DashboardPage(ScrollPage):
             ],
             recent,
         )
+        self.recent_table.fit_height_to_rows(min_height=180, max_height=320)
 
     def showEvent(self, event) -> None:  # noqa: N802 — Qt override
         self.refresh()

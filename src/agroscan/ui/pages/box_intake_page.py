@@ -1,71 +1,118 @@
-"""Box Intake page — step 3: scan a box QR code or look up an order manually.
+"""Order-first Box Intake page with Head Smart autocomplete, Quick Box QR Scan, and QR Demo.
 
-A USB 2D scanner behaves like a HID keyboard: it types the payload and sends
-Enter, so ``scan_field`` reacts to ``returnPressed`` with anti-bounce debouncing
-(D-019). Displays Order metadata, Lot Size, Declared Category, Quality Criteria,
-defect thresholds, and categorized scan/lookup errors before starting a session.
+Workflow:
+1. Search an Order Code (`Mã đơn hàng`) using **Head Smart** prefix type-ahead (e.g. typing
+   ``DH1`` suggests ``DH101``, ``DH102``, ``DH00121``…), OR click **Quét QR** / scan a sample
+   crate's QR code directly to auto-fill the Order Code, display that Order card, and highlight
+   the scanned box.
+2. Scanning a QR code does NOT jump immediately to the Camera Feed — the operator reviews the
+   Order/box status and clicks **Bắt đầu kiểm định →** (or **Tiếp tục kiểm định →**) manually.
+3. When launched with ``python run.py --demo`` (`MockRepository`), **QR Demo…** (`QrLabelDialog`)
+   is available right on the search bar for one-click QR/barcode simulation.
 """
+
+from __future__ import annotations
 
 import re
 import time
+import unicodedata
 from typing import Optional
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QIcon, QKeyEvent, QMouseEvent, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QComboBox,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QPlainTextEdit,
     QPushButton,
-    QSpinBox,
+    QVBoxLayout,
     QWidget,
 )
 
 from agroscan.models.inspection_models import (
     BoxCode,
-    InspectionRecord,
     InspectionSession,
     Order,
-    Product,
+    ReviewerDecision,
+    SessionStatus,
 )
+from agroscan.services.i18n import language_manager, tr
 from agroscan.services.mock_repository import MockRepository
-from agroscan.ui.components.data_table import DataTable
-from agroscan.ui.components.page_layout import (
-    KeyValueGrid,
-    PageHeader,
-    ScrollPage,
-    SectionCard,
-    make_hint,
-)
+from agroscan.ui.components.evidence_viewer_dialog import _BackdropDialogBase
+from agroscan.ui.components.page_layout import KeyValueGrid, ScrollPage
 from agroscan.ui.components.qr_label_dialog import QrLabelDialog
 from agroscan.ui.pages.catalog_page import describe_rules
 
 _RETAIL_BARCODE_RE = re.compile(r"^\d{8,14}$")
-_BARE_BOX_RE       = re.compile(r"^[A-Z0-9]+-\d{1,4}/\d{1,4}$")
+_BARE_BOX_RE = re.compile(r"^[A-Z0-9][A-Z0-9_:-]*-\d{1,4}/\d{1,4}$")
+_ORDER_DASH_BOX_RE = re.compile(r"^(?P<order>[A-Z0-9][A-Z0-9_:-]*)-(?P<box>\d{1,4})$")
+_UUID_LIKE_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+_LEADING_ZERO_PREFIX_RE = re.compile(r"^([A-Z]+)0+(\d.*)$")
+_VALID_ORDER_QUERY_RE = re.compile(r"^[A-Z0-9][A-Z0-9_:-]*$")
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff]")
+_NON_ALNUM_RE = re.compile(r"[^A-Z0-9]+")
+
+
+def normalize_order_query(raw_text: object) -> str:
+    """Normalize order search text across case, Vietnamese IME (đ/Đ & accents), full-width, and spaces."""
+    if raw_text is None:
+        return ""
+    text = str(raw_text)
+    if not text:
+        return ""
+    text = _ZERO_WIDTH_RE.sub("", text)
+    text = text.replace("đ", "d").replace("Đ", "D")
+    decomposed = unicodedata.normalize("NFKD", text)
+    stripped_accents = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    collapsed = re.sub(r"\s+", "", stripped_accents.strip())
+    return collapsed.upper()
+
+
+def _strip_invisible(raw_text: object) -> str:
+    if raw_text is None:
+        return ""
+    text = _ZERO_WIDTH_RE.sub("", str(raw_text)).strip()
+    text = text.replace("đ", "d").replace("Đ", "D")
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+
+def _find_exact_order(known_orders: dict[str, Order], candidate: str) -> Optional[Order]:
+    """Case-insensitive exact lookup of an ``Order`` by ``order_code``."""
+    norm = normalize_order_query(candidate)
+    if not norm:
+        return None
+    direct = known_orders.get(norm)
+    if direct is not None and normalize_order_query(direct.order_code) == norm:
+        return direct
+    for key, order in known_orders.items():
+        if normalize_order_query(key) == norm or normalize_order_query(order.order_code) == norm:
+            return order
+    return None
 
 
 def classify_intake_error(raw_text: str, exc_message: str) -> tuple[str, str]:
     """Classify a box scan / lookup error into ``(error_code, user_message)``."""
-    cleaned = raw_text.strip()
+    cleaned = _strip_invisible(raw_text)
     if not cleaned:
         return (
             "ERR_EMPTY_CODE",
-            "Enter or scan a box QR code (e.g. AGS:DH00123-03/10), or look up by Order Code below.",
+            "Scan a box QR code on the crate (e.g. AGS:DH00123-03/10) or enter an Order Code.",
         )
     if _RETAIL_BARCODE_RE.match(cleaned):
         return (
             "ERR_RETAIL_BARCODE",
-            f"Retail EAN/GTIN barcode '{cleaned}' detected. Retail barcodes identify a product "
-            "SKU, not an individual shipment box — scan the AgroScan box QR label "
-            "(AGS:<ORDER>-<BOX>/<TOTAL>) or search by Order Code below.",
+            f"Retail EAN/GTIN barcode '{cleaned}' detected. Scan the AgroScan box QR label "
+            "(AGS:<ORDER>-<BOX>/<TOTAL>) attached to the crate.",
         )
     if _BARE_BOX_RE.match(cleaned.upper()):
         return (
             "ERR_MISSING_PREFIX",
-            f"Missing 'AGS:' prefix. Expected 'AGS:{cleaned.upper()}' "
-            "(or enter it in 'Find Manually by Order Code' below).",
+            f"Missing 'AGS:' prefix. Expected 'AGS:{cleaned.upper()}'.",
         )
     lower = exc_message.lower()
     if "out of range" in lower:
@@ -77,28 +124,557 @@ def classify_intake_error(raw_text: str, exc_message: str) -> tuple[str, str]:
     return ("ERR_INVALID_FORMAT", exc_message)
 
 
+def _looks_like_box_qr_payload(raw_text: object, known_orders: dict[str, Order]) -> bool:
+    """Return True when ``raw_text`` looks like a crate QR / barcode rather than an Order code."""
+    cleaned = _strip_invisible(raw_text)
+    if not cleaned:
+        return False
+    if _find_exact_order(known_orders, cleaned) is not None:
+        return False
+    upper = re.sub(r"\s+", "", cleaned).upper()
+    if upper.startswith("AGS:") or "/" in upper:
+        return True
+    if _RETAIL_BARCODE_RE.match(upper) or _UUID_LIKE_RE.match(upper):
+        return True
+    m = _ORDER_DASH_BOX_RE.match(upper)
+    if m:
+        ord_obj = _find_exact_order(known_orders, m.group("order"))
+        if ord_obj is not None:
+            box_no = int(m.group("box"))
+            if 1 <= box_no <= ord_obj.total_boxes:
+                return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Crisp HiDPI Vector Icons
+# ---------------------------------------------------------------------------
+
+
+def _make_search_pixmap(size: int = 22, color_hex: str = "#0F172A") -> QPixmap:
+    pix = QPixmap(size, size)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor(color_hex), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+    p.setPen(pen)
+    p.drawEllipse(QRectF(3.0, 3.0, 12.0, 12.0))
+    p.drawLine(QPointF(13.2, 13.2), QPointF(18.8, 18.8))
+    p.end()
+    return pix
+
+
+def _make_cube_pixmap(size: int = 28, color_hex: str = "#1D4ED8") -> QPixmap:
+    pix = QPixmap(size, size)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(
+        QColor(color_hex),
+        1.9,
+        Qt.PenStyle.SolidLine,
+        Qt.PenCapStyle.RoundCap,
+        Qt.PenJoinStyle.RoundJoin,
+    )
+    p.setPen(pen)
+    cx, top_y, mid_y, bot_y = size * 0.5, 3.5, 10.0, size - 3.5
+    lx, rx = 4.0, size - 4.0
+    pts = [
+        QPointF(cx, top_y),
+        QPointF(rx, mid_y),
+        QPointF(rx, size - mid_y),
+        QPointF(cx, bot_y),
+        QPointF(lx, size - mid_y),
+        QPointF(lx, mid_y),
+    ]
+    for i in range(len(pts)):
+        p.drawLine(pts[i], pts[(i + 1) % len(pts)])
+    center = QPointF(cx, size * 0.52)
+    p.drawLine(QPointF(lx, mid_y), center)
+    p.drawLine(QPointF(rx, mid_y), center)
+    p.drawLine(center, QPointF(cx, bot_y))
+    p.drawLine(
+        QPointF((cx + lx) * 0.5, (top_y + mid_y) * 0.5),
+        QPointF((cx + rx) * 0.5, (mid_y + size * 0.52) * 0.5),
+    )
+    p.end()
+    return pix
+
+
+def _make_qr_pixmap(size: int = 24, color_hex: str = "#1E3A8A") -> QPixmap:
+    pix = QPixmap(size, size)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    scale = size / 24.0
+    p.scale(scale, scale)
+    c = QColor(color_hex)
+    pen = QPen(c, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawRoundedRect(QRectF(2.5, 2.5, 7.5, 7.5), 1.5, 1.5)
+    p.drawRoundedRect(QRectF(14.0, 2.5, 7.5, 7.5), 1.5, 1.5)
+    p.drawRoundedRect(QRectF(2.5, 14.0, 7.5, 7.5), 1.5, 1.5)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(c)
+    p.drawRect(QRectF(5.2, 5.2, 2.2, 2.2))
+    p.drawRect(QRectF(16.7, 5.2, 2.2, 2.2))
+    p.drawRect(QRectF(5.2, 16.7, 2.2, 2.2))
+    p.drawRect(QRectF(14.0, 14.0, 2.8, 2.8))
+    p.drawRect(QRectF(18.5, 14.0, 3.0, 2.8))
+    p.drawRect(QRectF(14.0, 18.5, 3.0, 3.0))
+    p.drawRect(QRectF(18.8, 18.8, 2.7, 2.7))
+    p.end()
+    return pix
+
+
+# ---------------------------------------------------------------------------
+# Head Smart (Smart Prefix Autocomplete) Popup
+# ---------------------------------------------------------------------------
+
+
+class _HeadSmartRow(QFrame):
+    clicked = Signal(str)
+    hovered = Signal(int)
+
+    def __init__(self, index: int, order: Order, selected: bool, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._index = index
+        self._order_code = order.order_code
+        self.setObjectName("HeadSmartRow")
+        self.setProperty("selected", "true" if selected else "false")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 8, 12, 8)
+        row.setSpacing(10)
+
+        code_lbl = QLabel(order.order_code)
+        code_lbl.setObjectName("HeadSmartCode")
+        code_lbl.setMinimumWidth(78)
+        row.addWidget(code_lbl)
+
+        meta_lbl = QLabel(f"{order.supplier}  ·  {order.product.name}")
+        meta_lbl.setObjectName("HeadSmartMeta")
+        row.addWidget(meta_lbl, 1)
+
+        boxes_lbl = QLabel(tr("intake.lot_boxes_only", boxes=order.total_boxes))
+        boxes_lbl.setObjectName("HeadSmartBoxesBadge")
+        row.addWidget(boxes_lbl)
+
+    def set_selected(self, selected: bool) -> None:
+        self.setProperty("selected", "true" if selected else "false")
+        self.style().unpolish(self)
+        self.style().polish(self)
+
+    def enterEvent(self, event) -> None:  # noqa: N802 — Qt override
+        self.hovered.emit(self._index)
+        super().enterEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802 — Qt override
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(self._order_code)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
+class _OrderSuggestPopup(QFrame):
+    """Non-focus-stealing dropdown showing Head Smart order prefix matches."""
+
+    order_selected = Signal(str)
+
+    def __init__(self, anchor: QLineEdit) -> None:
+        super().__init__(
+            anchor.window(),
+            Qt.WindowType.ToolTip
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.NoDropShadowWindowHint,
+        )
+        self._anchor = anchor
+        self.setObjectName("HeadSmartPopup")
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+        self._orders: list[Order] = []
+        self._rows: list[_HeadSmartRow] = []
+        self._selected_idx: int = 0
+        self.user_navigated: bool = False
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 4)
+        outer.setSpacing(0)
+
+        self.header_lbl = QLabel(tr("intake.head_smart_header"))
+        self.header_lbl.setObjectName("HeadSmartHeader")
+        outer.addWidget(self.header_lbl)
+
+        self._list_holder = QWidget()
+        self._list_layout = QVBoxLayout(self._list_holder)
+        self._list_layout.setContentsMargins(0, 0, 0, 0)
+        self._list_layout.setSpacing(0)
+        outer.addWidget(self._list_holder)
+
+    @property
+    def orders(self) -> list[Order]:
+        return self._orders
+
+    def current_order_code(self) -> Optional[str]:
+        if 0 <= self._selected_idx < len(self._orders):
+            return self._orders[self._selected_idx].order_code
+        return None
+
+    def show_suggestions(self, orders: list[Order]) -> None:
+        self._orders = list(orders)
+        self._rows.clear()
+        self._selected_idx = 0
+        self.user_navigated = False
+
+        while self._list_layout.count():
+            w = self._list_layout.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+
+        if not self._orders:
+            self.hide()
+            return
+
+        self.header_lbl.setText(tr("intake.head_smart_header"))
+        for idx, order in enumerate(self._orders):
+            row = _HeadSmartRow(idx, order, selected=(idx == 0), parent=self._list_holder)
+            row.clicked.connect(self._on_row_clicked)
+            row.hovered.connect(self._set_selected_index)
+            self._list_layout.addWidget(row)
+            self._rows.append(row)
+
+        if not self._anchor.isVisible() or not self._anchor.hasFocus():
+            return
+
+        width = max(340, self._anchor.width())
+        self.setFixedWidth(width)
+        self.adjustSize()
+        pos = self._anchor.mapToGlobal(QPoint(0, self._anchor.height() + 4))
+        self.move(pos)
+        self.show()
+        self.raise_()
+
+    def move_selection(self, delta: int) -> None:
+        if not self._orders:
+            return
+        self.user_navigated = True
+        new_idx = (self._selected_idx + delta) % len(self._orders)
+        self._set_selected_index(new_idx)
+
+    def _set_selected_index(self, idx: int) -> None:
+        if idx < 0 or idx >= len(self._rows) or idx == self._selected_idx:
+            return
+        self._rows[self._selected_idx].set_selected(False)
+        self._selected_idx = idx
+        self._rows[self._selected_idx].set_selected(True)
+
+    def _on_row_clicked(self, code: str) -> None:
+        self.hide()
+        self.order_selected.emit(code)
+
+
+# ---------------------------------------------------------------------------
+# Quick Box QR Scan Dimmed-Backdrop Dialog
+# ---------------------------------------------------------------------------
+
+
+class _QuickQrScanDialog(_BackdropDialogBase):
+    """Compact centered popup for scanning a sample crate QR to auto-fill & load its Order."""
+
+    open_demo_requested = Signal()
+
+    def __init__(self, parent: Optional[QWidget] = None, *, is_demo: bool = False) -> None:
+        super().__init__(parent, dim_alpha=185)
+        self._payload = ""
+        self._is_demo = is_demo
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 24, 24, 24)
+        root.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        card = QFrame()
+        card.setObjectName("FormCard")
+        card.setFixedWidth(520)
+        self._central_widget = card
+
+        body = QVBoxLayout(card)
+        body.setContentsMargins(24, 22, 24, 22)
+        body.setSpacing(14)
+
+        top = QHBoxLayout()
+        top.setSpacing(12)
+        badge = QFrame()
+        badge.setObjectName("OrderCubeBadge")
+        badge.setFixedSize(42, 42)
+        b_lay = QVBoxLayout(badge)
+        b_lay.setContentsMargins(0, 0, 0, 0)
+        b_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ic = QLabel()
+        ic.setPixmap(_make_qr_pixmap(24, "#1D4ED8"))
+        b_lay.addWidget(ic)
+        top.addWidget(badge)
+
+        titles = QVBoxLayout()
+        titles.setSpacing(2)
+        title_lbl = QLabel(tr("intake.quick_qr.title"))
+        title_lbl.setObjectName("SectionTitle")
+        sub_lbl = QLabel(tr("intake.quick_qr.subtitle"))
+        sub_lbl.setObjectName("HintLabel")
+        sub_lbl.setWordWrap(True)
+        titles.addWidget(title_lbl)
+        titles.addWidget(sub_lbl)
+        top.addLayout(titles, 1)
+        body.addLayout(top)
+
+        self.qr_input = QLineEdit()
+        self.qr_input.setObjectName("FormField")
+        self.qr_input.setPlaceholderText(tr("intake.quick_qr.placeholder"))
+        self.qr_input.setClearButtonEnabled(True)
+        self.qr_input.returnPressed.connect(self._on_accept)
+        body.addWidget(self.qr_input)
+
+        footer = QHBoxLayout()
+        footer.setSpacing(10)
+        if self._is_demo:
+            self.btn_demo = QPushButton(tr("intake.quick_qr.open_demo"))
+            self.btn_demo.setObjectName("SecondaryButton")
+            self.btn_demo.setFixedHeight(38)
+            self.btn_demo.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.btn_demo.clicked.connect(self._on_open_demo)
+            footer.addWidget(self.btn_demo)
+        footer.addStretch()
+
+        btn_cancel = QPushButton(tr("intake.quick_qr.cancel"))
+        btn_cancel.setObjectName("SecondaryButton")
+        btn_cancel.setFixedHeight(38)
+        btn_cancel.setMinimumWidth(90)
+        btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_cancel.clicked.connect(self.reject)
+
+        btn_ok = QPushButton(tr("intake.quick_qr.confirm"))
+        btn_ok.setObjectName("PrimaryButton")
+        btn_ok.setFixedHeight(38)
+        btn_ok.setMinimumWidth(130)
+        btn_ok.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_ok.clicked.connect(self._on_accept)
+
+        footer.addWidget(btn_cancel)
+        footer.addWidget(btn_ok)
+        body.addLayout(footer)
+        root.addWidget(card)
+
+    @property
+    def payload(self) -> str:
+        return self._payload
+
+    def showEvent(self, event) -> None:  # noqa: N802 — Qt override
+        super().showEvent(event)
+        QTimer.singleShot(0, self.qr_input.setFocus)
+
+    def _on_accept(self) -> None:
+        text = self.qr_input.text().strip()
+        if not text:
+            self.qr_input.setFocus()
+            return
+        self._payload = text
+        self.accept()
+
+    def _on_open_demo(self) -> None:
+        self.reject()
+        self.open_demo_requested.emit()
+
+
+# ---------------------------------------------------------------------------
+# Expandable Box Row Widget
+# ---------------------------------------------------------------------------
+
+
+class _ClickableHeader(QWidget):
+    clicked = Signal()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802 — Qt override
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+
+class _BoxRowWidget(QFrame):
+    """Single expandable box row inside the Order Intake table."""
+
+    toggle_requested = Signal(int)         # box_number
+    start_requested = Signal(object)       # BoxCode
+    resume_requested = Signal()
+    history_requested = Signal(str)        # box_code.text
+
+    def __init__(
+        self,
+        box_code: BoxCode,
+        state_key: str,
+        expanded: bool,
+        is_scanned: bool,
+        session_id_text: str,
+        has_history: bool,
+        can_start: bool,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("BoxRowFrame")
+        self.setProperty("active", "true" if state_key == "in_progress" else "false")
+        self.setProperty("selected", "true" if (is_scanned and state_key != "in_progress") else "false")
+        self.setMinimumWidth(0)
+        self._box_code = box_code
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 12, 16, 12)
+        outer.setSpacing(10)
+
+        # Main row: [Chevron + Box short code (+ QR Scanned tag)] | [Status pill] | [Manual Action Button]
+        top_row = QHBoxLayout()
+        top_row.setContentsMargins(0, 0, 0, 0)
+        top_row.setSpacing(12)
+
+        left_click = _ClickableHeader()
+        left_click.setCursor(Qt.CursorShape.PointingHandCursor)
+        left_click.setMinimumWidth(0)
+        left_layout = QHBoxLayout(left_click)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(10)
+
+        chevron = QLabel("⌄" if expanded else "›")
+        chevron.setObjectName("BoxChevron")
+        chevron.setFixedWidth(16)
+        chevron.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        code_lbl = QLabel(f"{box_code.order_code}-{box_code.box_number}")
+        code_lbl.setObjectName("BoxCodeText")
+        left_layout.addWidget(chevron)
+        left_layout.addWidget(code_lbl)
+
+        if is_scanned:
+            scanned_tag = QLabel(tr("intake.scanned_tag"))
+            scanned_tag.setObjectName("BoxScannedPill")
+            left_layout.addWidget(scanned_tag)
+
+        left_layout.addStretch(1)
+        left_click.clicked.connect(lambda: self.toggle_requested.emit(box_code.box_number))
+        top_row.addWidget(left_click, 4)
+
+        status_wrap = _ClickableHeader()
+        status_wrap.setCursor(Qt.CursorShape.PointingHandCursor)
+        status_wrap.setMinimumWidth(0)
+        st_layout = QHBoxLayout(status_wrap)
+        st_layout.setContentsMargins(0, 0, 0, 0)
+        pill = QLabel(tr(f"intake.box_status.{state_key}"))
+        pill.setObjectName("BoxStatusPill")
+        pill.setProperty("state", state_key)
+        st_layout.addWidget(pill)
+        st_layout.addStretch()
+        status_wrap.clicked.connect(lambda: self.toggle_requested.emit(box_code.box_number))
+        top_row.addWidget(status_wrap, 3)
+
+        action_holder = QWidget()
+        action_holder.setMinimumWidth(0)
+        act_layout = QHBoxLayout(action_holder)
+        act_layout.setContentsMargins(0, 0, 0, 0)
+        act_layout.addStretch()
+        if state_key == "in_progress":
+            btn_resume = QPushButton(tr("intake.resume_btn"))
+            btn_resume.setObjectName("PrimaryButton")
+            btn_resume.setFixedHeight(38)
+            btn_resume.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_resume.clicked.connect(self.resume_requested)
+            act_layout.addWidget(btn_resume)
+        elif can_start and (expanded or is_scanned):
+            # Manual button to transition into Camera Feed (LiveInspectionPage)
+            btn_start_top = QPushButton(tr("intake.start_btn"))
+            btn_start_top.setObjectName("PrimaryButton")
+            btn_start_top.setFixedHeight(38)
+            btn_start_top.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_start_top.clicked.connect(lambda: self.start_requested.emit(box_code))
+            act_layout.addWidget(btn_start_top)
+        top_row.addWidget(action_holder, 3)
+        outer.addLayout(top_row)
+
+        # Expanded sub-strip
+        if expanded:
+            sub_card = QFrame()
+            sub_card.setObjectName("BoxSubCard")
+            sub_card.setMinimumWidth(0)
+            sub_layout = QHBoxLayout(sub_card)
+            sub_layout.setContentsMargins(16, 10, 16, 10)
+            sub_layout.setSpacing(12)
+
+            if state_key == "in_progress" and session_id_text:
+                key_lbl = QLabel(tr("intake.current_session"))
+                val_lbl = QLabel(session_id_text)
+            elif session_id_text:
+                key_lbl = QLabel(tr("intake.latest_session"))
+                val_lbl = QLabel(f"{session_id_text}   ·   {box_code.text}")
+            else:
+                key_lbl = QLabel(tr("intake.box_qr_label"))
+                val_lbl = QLabel(box_code.text)
+
+            key_lbl.setObjectName("BoxSubKey")
+            val_lbl.setObjectName("BoxSubVal")
+            sub_layout.addWidget(key_lbl)
+            sub_layout.addWidget(val_lbl)
+            sub_layout.addStretch()
+
+            if has_history or state_key == "in_progress":
+                btn_hist = QPushButton(tr("intake.view_history"))
+                btn_hist.setObjectName("LinkButton")
+                btn_hist.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_hist.clicked.connect(lambda: self.history_requested.emit(box_code.text))
+                sub_layout.addWidget(btn_hist)
+
+            outer.addWidget(sub_card)
+
+
+# ---------------------------------------------------------------------------
+# Box Intake Page
+# ---------------------------------------------------------------------------
+
+
 class BoxIntakePage(ScrollPage):
-    """Box intake screen supporting USB 2D QR scan, manual order lookup, and criteria preview."""
+    """Order-first intake page with Head Smart autocomplete, Quick QR Scan, and QR Demo."""
 
     session_requested = Signal(object, object, str)   # BoxCode, Order, notes
-    resume_requested  = Signal()
+    resume_requested = Signal()
+    history_requested = Signal(str)                   # BoxCode.text for History lookup
 
     _SCAN_DEBOUNCE_S = 0.35
+    _INITIAL_VISIBLE_BOXES = 3
 
     def __init__(self, repo: MockRepository, parent: Optional[QWidget] = None) -> None:
         super().__init__("BoxIntakePage", parent)
         self._repo = repo
+        self._is_demo: bool = isinstance(repo, MockRepository)
         self._box_code: Optional[BoxCode] = None
+        self._scanned_box_code: Optional[BoxCode] = None
         self._order: Optional[Order] = None
         self._active_session: Optional[InspectionSession] = None
+        self._expanded_boxes: set[int] = set()
+        self._show_all_boxes: bool = False
+        self._details_open: bool = False
+
         self._last_hw_scan_code: str = ""
         self._last_hw_scan_ts: float = 0.0
         self._starting_session: bool = False
+        self._setting_order_text: bool = False
         self.suppressed_scan_bounces: int = 0
         self.last_error_code: Optional[str] = None
 
         self._init_ui()
+        self._suggest_popup = _OrderSuggestPopup(self.order_code_field)
+        self._suggest_popup.order_selected.connect(self._on_head_smart_picked)
+        self.order_code_field.installEventFilter(self)
+
         self._connect_signals()
+        language_manager().language_changed.connect(self.retranslate_ui)
         self.reset_form()
 
     # ------------------------------------------------------------------
@@ -106,97 +682,67 @@ class BoxIntakePage(ScrollPage):
     # ------------------------------------------------------------------
 
     def _init_ui(self) -> None:
-        self.body.addWidget(PageHeader(
-            "Box Intake",
-            "Scan the QR label on the box or search by order code to review declared "
-            "category, lot size, and quality criteria before opening an inspection session.",
-        ))
+        self.title_label = QLabel(tr("intake.title"))
+        self.title_label.setObjectName("PageTitle")
+        self.title_label.setWordWrap(True)
+        self.body.addWidget(self.title_label)
 
-        # Active session banner (step 12: unfinished session remains tracked)
-        self.resume_banner = QFrame()
-        self.resume_banner.setObjectName("InfoBanner")
-        banner_layout = QHBoxLayout(self.resume_banner)
-        banner_layout.setContentsMargins(20, 14, 20, 14)
-        self.resume_label = QLabel("")
-        self.resume_label.setObjectName("InfoBannerText")
-        self.btn_resume = QPushButton("Resume Inspection  →")
-        self.btn_resume.setObjectName("PrimaryButton")
-        self.btn_resume.setFixedHeight(38)
-        self.btn_resume.setCursor(Qt.CursorShape.PointingHandCursor)
-        banner_layout.addWidget(self.resume_label, 1)
-        banner_layout.addWidget(self.btn_resume)
-        self.resume_banner.setVisible(False)
-        self.body.addWidget(self.resume_banner)
+        # 1. Order Code Search Card (+ Head Smart + Quick QR Scan + QR Demo in --demo mode)
+        self.search_card = QFrame()
+        self.search_card.setObjectName("FormCard")
+        self.search_card.setMinimumWidth(0)
+        search_row = QHBoxLayout(self.search_card)
+        search_row.setContentsMargins(16, 14, 16, 14)
+        search_row.setSpacing(10)
 
-        # 1. QR / Barcode scanner input
-        scan_card = SectionCard("Scan Box QR / Barcode")
-        scan_row = QHBoxLayout()
-        scan_row.setSpacing(12)
-        self.scan_field = QLineEdit()
-        self.scan_field.setObjectName("ScanField")
-        self.scan_field.setPlaceholderText(
-            "Scan QR code or type  AGS:DH00123-03/10  then press Enter"
-        )
-        self.scan_field.setClearButtonEnabled(True)
-        self.btn_scan = QPushButton("Verify Code")
-        self.btn_scan.setObjectName("PrimaryButton")
-        self.btn_scan.setFixedHeight(44)
-        self.btn_scan.setMinimumWidth(130)
-        self.btn_scan.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_qr_preview = QPushButton("QR Labels && Test…")
-        self.btn_qr_preview.setObjectName("SecondaryButton")
-        self.btn_qr_preview.setFixedHeight(44)
-        self.btn_qr_preview.setCursor(Qt.CursorShape.PointingHandCursor)
-        scan_row.addWidget(self.scan_field, 1)
-        scan_row.addWidget(self.btn_scan)
-        scan_row.addWidget(self.btn_qr_preview)
-        scan_card.body.addLayout(scan_row)
-        scan_card.body.addWidget(make_hint(
-            "A USB 2D scanner types the box code into this field and sends Enter automatically "
-            "(duplicate trigger bounces within 350 ms are filtered out)."
-        ))
-        self.body.addWidget(scan_card)
+        self.search_icon_label = QLabel()
+        self.search_icon_label.setFixedSize(22, 22)
+        self.search_icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.search_icon_label.setPixmap(_make_search_pixmap(20, "#334155"))
+        search_row.addWidget(self.search_icon_label)
 
-        # 2. Manual lookup by Order Code or Order selector
-        lookup_card = SectionCard("Or Find Manually by Order Code")
+        sep1 = QFrame()
+        sep1.setObjectName("IntakeVertSep")
+        sep1.setFixedHeight(24)
+        search_row.addWidget(sep1)
 
-        code_search_row = QHBoxLayout()
-        code_search_row.setSpacing(12)
+        self.order_code_label = QLabel(tr("intake.order_code_label"))
+        self.order_code_label.setObjectName("IntakeSearchLabel")
+        search_row.addWidget(self.order_code_label)
+
         self.order_code_field = QLineEdit()
         self.order_code_field.setObjectName("FormField")
-        self.order_code_field.setPlaceholderText(
-            "Enter Order Code (e.g.  DH00123) and press Enter…"
-        )
+        self.order_code_field.setMinimumWidth(0)
+        self.order_code_field.setPlaceholderText(tr("intake.order_placeholder"))
         self.order_code_field.setClearButtonEnabled(True)
-        self.btn_find_order = QPushButton("Find Order")
-        self.btn_find_order.setObjectName("SecondaryButton")
+        search_row.addWidget(self.order_code_field, 1)
+
+        self.btn_find_order = QPushButton(tr("intake.find_order_btn"))
+        self.btn_find_order.setObjectName("PrimaryButton")
         self.btn_find_order.setFixedHeight(42)
-        self.btn_find_order.setMinimumWidth(130)
+        self.btn_find_order.setMinimumWidth(88)
         self.btn_find_order.setCursor(Qt.CursorShape.PointingHandCursor)
-        code_search_row.addWidget(self.order_code_field, 1)
-        code_search_row.addWidget(self.btn_find_order)
-        lookup_card.body.addLayout(code_search_row)
+        search_row.addWidget(self.btn_find_order)
 
-        lookup_row = QHBoxLayout()
-        lookup_row.setSpacing(12)
-        self.order_combo = QComboBox()
-        self.order_combo.setObjectName("FormCombo")
-        self.box_spin = QSpinBox()
-        self.box_spin.setObjectName("FormSpin")
-        self.box_spin.setPrefix("Box  ")
-        self.box_spin.setMinimumWidth(150)
-        self.btn_lookup = QPushButton("Load Box")
-        self.btn_lookup.setObjectName("SecondaryButton")
-        self.btn_lookup.setFixedHeight(42)
-        self.btn_lookup.setMinimumWidth(130)
-        self.btn_lookup.setCursor(Qt.CursorShape.PointingHandCursor)
-        lookup_row.addWidget(self.order_combo, 1)
-        lookup_row.addWidget(self.box_spin)
-        lookup_row.addWidget(self.btn_lookup)
-        lookup_card.body.addLayout(lookup_row)
-        self.body.addWidget(lookup_card)
+        self.btn_qr_scan = QPushButton(tr("intake.qr_scan_btn"))
+        self.btn_qr_scan.setObjectName("SecondaryButton")
+        self.btn_qr_scan.setIcon(QIcon(_make_qr_pixmap(18, "#1E3A8A")))
+        self.btn_qr_scan.setFixedHeight(42)
+        self.btn_qr_scan.setMinimumWidth(92)
+        self.btn_qr_scan.setCursor(Qt.CursorShape.PointingHandCursor)
+        search_row.addWidget(self.btn_qr_scan)
 
-        # Error feedback banner
+        self.btn_qr_preview = QPushButton(tr("intake.qr_demo_btn"))
+        self.btn_qr_preview.setObjectName("SecondaryButton")
+        self.btn_qr_preview.setFixedHeight(42)
+        self.btn_qr_preview.setMinimumWidth(90)
+        self.btn_qr_preview.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_qr_preview.setVisible(self._is_demo)
+        search_row.addWidget(self.btn_qr_preview)
+
+        self.body.addWidget(self.search_card)
+
+        # Inline validation error
         self.error_label = QLabel("")
         self.error_label.setObjectName("InlineErrorLabel")
         self.error_label.setWordWrap(True)
@@ -204,76 +750,338 @@ class BoxIntakePage(ScrollPage):
         self.error_label.setVisible(False)
         self.body.addWidget(self.error_label)
 
-        # 3. Order, Lot Size, & Declared Category card
-        self.info_card = SectionCard("Order, Lot Size & Declared Category")
-        self.info_grid = KeyValueGrid(columns=3)
-        self.info_card.body.addWidget(self.info_grid)
+        # 2. Loaded Order Card (Header + Collapsible Details + Box QR Bar + Box Table)
+        self.order_card = QFrame()
+        self.order_card.setObjectName("FormCard")
+        self.order_card.setMinimumWidth(0)
+        order_layout = QVBoxLayout(self.order_card)
+        order_layout.setContentsMargins(24, 22, 24, 20)
+        order_layout.setSpacing(16)
 
-        self.active_box_label = QLabel("")
-        self.active_box_label.setObjectName("InlineErrorLabel")
-        self.active_box_label.setWordWrap(True)
-        self.active_box_label.setVisible(False)
-        self.info_card.body.addWidget(self.active_box_label)
+        # 2a. Order Header
+        header_row = QHBoxLayout()
+        header_row.setSpacing(14)
 
-        self.reinspect_label = QLabel("")
-        self.reinspect_label.setObjectName("WarningNote")
-        self.reinspect_label.setWordWrap(True)
-        self.reinspect_label.setVisible(False)
-        self.info_card.body.addWidget(self.reinspect_label)
+        cube_badge = QFrame()
+        cube_badge.setObjectName("OrderCubeBadge")
+        cube_badge.setFixedSize(48, 48)
+        cb_layout = QVBoxLayout(cube_badge)
+        cb_layout.setContentsMargins(0, 0, 0, 0)
+        cb_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        cube_icon = QLabel()
+        cube_icon.setPixmap(_make_cube_pixmap(28, "#1D4ED8"))
+        cube_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        cb_layout.addWidget(cube_icon)
+        header_row.addWidget(cube_badge)
 
-        self.notes_field = QPlainTextEdit()
-        self.notes_field.setObjectName("NotesField")
-        self.notes_field.setPlaceholderText("Optional intake notes about this box…")
-        self.notes_field.setFixedHeight(76)
-        self.info_card.body.addWidget(self.notes_field)
-        self.body.addWidget(self.info_card)
+        title_stack = QVBoxLayout()
+        title_stack.setSpacing(3)
+        self.order_heading_label = QLabel("")
+        self.order_heading_label.setObjectName("OrderHeadingTitle")
+        self.order_heading_label.setWordWrap(True)
+        self.order_sub_label = QLabel("")
+        self.order_sub_label.setObjectName("OrderSubMeta")
+        self.order_sub_label.setWordWrap(True)
+        title_stack.addWidget(self.order_heading_label)
+        title_stack.addWidget(self.order_sub_label)
+        header_row.addLayout(title_stack, 1)
 
-        # 4. Declared Quality Criteria & Defect Thresholds card
-        self.criteria_card = SectionCard("Declared Quality Criteria & Defect Thresholds")
-        self.criteria_summary_grid = KeyValueGrid(columns=3)
-        self.criteria_card.body.addWidget(self.criteria_summary_grid)
+        self.order_lot_summary_label = QLabel("")
+        self.order_lot_summary_label.setObjectName("OrderLotSummary")
+        header_row.addWidget(self.order_lot_summary_label)
 
-        self.criteria_table = DataTable(
-            ["Defect Class", "Max Allowed Ratio", "Severity", "Evaluation Rule"]
-        )
-        self.criteria_table.setMinimumHeight(140)
-        self.criteria_card.body.addWidget(self.criteria_table)
+        sep2 = QFrame()
+        sep2.setObjectName("IntakeVertSep")
+        sep2.setFixedHeight(22)
+        header_row.addWidget(sep2)
 
-        self.rules_summary_label = QLabel("")
-        self.rules_summary_label.setObjectName("HintLabel")
-        self.rules_summary_label.setWordWrap(True)
-        self.criteria_card.body.addWidget(self.rules_summary_label)
-        self.body.addWidget(self.criteria_card)
+        self.btn_order_details = QPushButton(tr("intake.order_details_expand"))
+        self.btn_order_details.setObjectName("LinkButton")
+        self.btn_order_details.setCursor(Qt.CursorShape.PointingHandCursor)
+        header_row.addWidget(self.btn_order_details)
+        order_layout.addLayout(header_row)
 
-        actions = QHBoxLayout()
-        actions.addStretch()
-        self.btn_clear = QPushButton("Clear")
-        self.btn_clear.setObjectName("SecondaryButton")
-        self.btn_start = QPushButton("Start Inspection  →")
-        self.btn_start.setObjectName("PrimaryButton")
-        for btn, width in ((self.btn_clear, 120), (self.btn_start, 210)):
-            btn.setFixedHeight(44)
-            btn.setMinimumWidth(width)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            actions.addWidget(btn)
-        self.body.addLayout(actions)
+        # 2b. Collapsible Order & Criteria Drawer (hidden by default)
+        self.details_drawer = QFrame()
+        self.details_drawer.setObjectName("OrderDetailsDrawer")
+        self.details_drawer.setMinimumWidth(0)
+        drawer_layout = QVBoxLayout(self.details_drawer)
+        drawer_layout.setContentsMargins(18, 14, 18, 14)
+        drawer_layout.setSpacing(10)
+        self.details_grid = KeyValueGrid(columns=3)
+        drawer_layout.addWidget(self.details_grid)
+        self.details_rules_label = QLabel("")
+        self.details_rules_label.setObjectName("HintLabel")
+        self.details_rules_label.setWordWrap(True)
+        drawer_layout.addWidget(self.details_rules_label)
+        self.details_drawer.setVisible(False)
+        order_layout.addWidget(self.details_drawer)
+
+        # 2c. Box QR Scan Bar inside the Order card
+        self.qr_scan_bar = QFrame()
+        self.qr_scan_bar.setObjectName("BoxQrScanBar")
+        self.qr_scan_bar.setMinimumWidth(0)
+        qr_row = QHBoxLayout(self.qr_scan_bar)
+        qr_row.setContentsMargins(18, 12, 18, 12)
+        qr_row.setSpacing(14)
+
+        qr_icon_lbl = QLabel()
+        qr_icon_lbl.setFixedSize(26, 26)
+        qr_icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        qr_icon_lbl.setPixmap(_make_qr_pixmap(24, "#1E3A8A"))
+        qr_row.addWidget(qr_icon_lbl)
+
+        sep3 = QFrame()
+        sep3.setObjectName("IntakeVertSep")
+        sep3.setFixedHeight(24)
+        qr_row.addWidget(sep3)
+
+        self.scan_box_label = QLabel(tr("intake.scan_box_label"))
+        self.scan_box_label.setObjectName("IntakeQrLabel")
+        qr_row.addWidget(self.scan_box_label)
+
+        self.scan_field = QLineEdit()
+        self.scan_field.setObjectName("BoxQrScanInput")
+        self.scan_field.setMinimumWidth(0)
+        self.scan_field.setPlaceholderText(tr("intake.scan_box_placeholder"))
+        self.scan_field.setClearButtonEnabled(True)
+        qr_row.addWidget(self.scan_field, 1)
+        order_layout.addWidget(self.qr_scan_bar)
+
+        # 2d. Box List Container
+        self.box_list_frame = QFrame()
+        self.box_list_frame.setObjectName("BoxListContainer")
+        self.box_list_frame.setMinimumWidth(0)
+        box_list_outer = QVBoxLayout(self.box_list_frame)
+        box_list_outer.setContentsMargins(0, 0, 0, 0)
+        box_list_outer.setSpacing(0)
+
+        table_header = QFrame()
+        table_header.setObjectName("BoxListHeader")
+        th_row = QHBoxLayout(table_header)
+        th_row.setContentsMargins(16, 10, 16, 10)
+        th_row.setSpacing(12)
+        self.col_box_lbl = QLabel(tr("intake.col.box_code"))
+        self.col_box_lbl.setObjectName("BoxColHeader")
+        self.col_status_lbl = QLabel(tr("intake.col.status"))
+        self.col_status_lbl.setObjectName("BoxColHeader")
+        self.col_action_lbl = QLabel(tr("intake.col.action"))
+        self.col_action_lbl.setObjectName("BoxColHeader")
+        self.col_action_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        th_row.addWidget(self.col_box_lbl, 4)
+        th_row.addWidget(self.col_status_lbl, 3)
+        th_row.addWidget(self.col_action_lbl, 3)
+        box_list_outer.addWidget(table_header)
+
+        self._rows_holder = QWidget()
+        self._rows_holder.setMinimumWidth(0)
+        self._rows_layout = QVBoxLayout(self._rows_holder)
+        self._rows_layout.setContentsMargins(0, 0, 0, 0)
+        self._rows_layout.setSpacing(0)
+        box_list_outer.addWidget(self._rows_holder)
+        order_layout.addWidget(self.box_list_frame)
+
+        # 2e. "Xem N thùng còn lại" progressive disclosure button
+        more_row = QHBoxLayout()
+        more_row.addStretch()
+        self.btn_show_more = QPushButton("")
+        self.btn_show_more.setObjectName("ShowMoreBoxesButton")
+        self.btn_show_more.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_show_more.setVisible(False)
+        more_row.addWidget(self.btn_show_more)
+        more_row.addStretch()
+        order_layout.addLayout(more_row)
+
+        self.order_card.setVisible(False)
+        self.body.addWidget(self.order_card)
         self.body.addStretch()
 
     def _connect_signals(self) -> None:
-        self.scan_field.returnPressed.connect(self._on_scan_return_pressed)
-        self.scan_field.textEdited.connect(self._hide_error)
-        self.btn_scan.clicked.connect(lambda: self.load_code(self.scan_field.text()))
-        self.btn_qr_preview.clicked.connect(self._on_open_qr_dialog)
-
         self.order_code_field.returnPressed.connect(self._on_find_order_clicked)
-        self.order_code_field.textEdited.connect(self._hide_error)
+        self.order_code_field.textChanged.connect(self._on_order_field_edited)
         self.btn_find_order.clicked.connect(self._on_find_order_clicked)
+        self.btn_qr_scan.clicked.connect(self._on_open_quick_qr_scan)
+        self.btn_qr_preview.clicked.connect(self._on_open_qr_demo_dialog)
 
-        self.order_combo.currentIndexChanged.connect(self._on_order_changed)
-        self.btn_lookup.clicked.connect(self._on_lookup)
-        self.btn_clear.clicked.connect(self.reset_form)
-        self.btn_start.clicked.connect(self._on_start)
-        self.btn_resume.clicked.connect(self.resume_requested)
+        self.btn_order_details.clicked.connect(self._toggle_order_details)
+        self.btn_show_more.clicked.connect(self._toggle_show_all_boxes)
+
+        self.scan_field.returnPressed.connect(self._on_box_qr_scanned)
+        self.scan_field.textEdited.connect(self._hide_error)
+
+    def _set_order_field_text(self, value: str) -> None:
+        self._setting_order_text = True
+        try:
+            self.order_code_field.setText(value)
+        finally:
+            self._setting_order_text = False
+
+    # ------------------------------------------------------------------
+    # Prefix Order Autocomplete Logic & Event Filter
+    # ------------------------------------------------------------------
+
+    def suggest_orders(self, query: object, *, limit: int = 8) -> list[Order]:
+        """Return prefix-matched orders ranked across case, accents, leading zeros, and separators."""
+        if limit <= 0:
+            return []
+        cleaned = _strip_invisible(query)
+        if not cleaned or len(cleaned) > 128:
+            return []
+        if _looks_like_box_qr_payload(cleaned, self._repo.orders):
+            return []
+
+        q = normalize_order_query(cleaned)
+        if not q or not _VALID_ORDER_QUERY_RE.match(q):
+            return []
+        q_alnum = _NON_ALNUM_RE.sub("", q)
+        if not q_alnum:
+            return []
+
+        unique_orders: dict[str, Order] = {}
+        for order in self._repo.orders.values():
+            norm_code = normalize_order_query(order.order_code)
+            if norm_code and norm_code not in unique_orders:
+                unique_orders[norm_code] = order
+        all_orders = sorted(
+            unique_orders.values(),
+            key=lambda o: (normalize_order_query(o.order_code), o.order_code),
+        )
+
+        tier_exact: list[Order] = []
+        tier_exact_prefix: list[Order] = []
+        tier_zero_compressed: list[Order] = []
+        tier_alnum_prefix: list[Order] = []
+        tier_numeric_prefix: list[Order] = []
+
+        for order in all_orders:
+            code_up = normalize_order_query(order.order_code)
+            if code_up == q:
+                tier_exact.append(order)
+                continue
+            if code_up.startswith(q):
+                tier_exact_prefix.append(order)
+                continue
+
+            compressed = _LEADING_ZERO_PREFIX_RE.sub(r"\1\2", code_up)
+            if compressed != code_up and (compressed == q or compressed.startswith(q)):
+                tier_zero_compressed.append(order)
+                continue
+
+            code_alnum = _NON_ALNUM_RE.sub("", code_up)
+            comp_alnum = _LEADING_ZERO_PREFIX_RE.sub(r"\1\2", code_alnum)
+            if code_alnum.startswith(q_alnum) or (
+                comp_alnum != code_alnum and comp_alnum.startswith(q_alnum)
+            ):
+                tier_alnum_prefix.append(order)
+                continue
+
+            if q.isdigit() and len(q) <= 7:
+                digits = "".join(ch for ch in code_up if ch.isdigit())
+                if digits:
+                    digits_no_zero = digits.lstrip("0") or digits
+                    if digits.startswith(q) or digits_no_zero.startswith(q):
+                        tier_numeric_prefix.append(order)
+
+        combined = (
+            tier_exact
+            + tier_exact_prefix
+            + tier_zero_compressed
+            + tier_alnum_prefix
+            + tier_numeric_prefix
+        )
+        return combined[:limit]
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 — Qt override
+        if watched is self.order_code_field:
+            if event.type() == QEvent.Type.KeyPress and isinstance(event, QKeyEvent):
+                key = event.key()
+                if key == Qt.Key.Key_Down:
+                    if self._suggest_popup.isVisible():
+                        self._suggest_popup.move_selection(1)
+                    else:
+                        text = self.order_code_field.text()
+                        matches = (
+                            self.suggest_orders(text)
+                            if _strip_invisible(text)
+                            else sorted(
+                                self._repo.orders.values(),
+                                key=lambda o: normalize_order_query(o.order_code),
+                            )[:8]
+                        )
+                        self._suggest_popup.show_suggestions(matches)
+                    return True
+                if key == Qt.Key.Key_Up and self._suggest_popup.isVisible():
+                    self._suggest_popup.move_selection(-1)
+                    return True
+                if key == Qt.Key.Key_Escape and self._suggest_popup.isVisible():
+                    self._suggest_popup.hide()
+                    return True
+                if key == Qt.Key.Key_Tab and self._suggest_popup.isVisible():
+                    picked = self._suggest_popup.current_order_code()
+                    if picked:
+                        self._set_order_field_text(picked)
+                        self._suggest_popup.hide()
+                        return True
+                if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self._suggest_popup.isVisible():
+                    picked = self._suggest_popup.current_order_code()
+                    self._suggest_popup.hide()
+                    if picked:
+                        self._on_head_smart_picked(picked)
+                        return True
+            elif event.type() == QEvent.Type.MouseButtonPress:
+                text = self.order_code_field.text()
+                norm = normalize_order_query(text)
+                if norm and (
+                    self._order is None or normalize_order_query(self._order.order_code) != norm
+                ):
+                    QTimer.singleShot(0, lambda: self._refresh_popup_for_current_text())
+            elif event.type() == QEvent.Type.FocusOut:
+                QTimer.singleShot(80, self._suggest_popup.hide)
+        return super().eventFilter(watched, event)
+
+    def _refresh_popup_for_current_text(self) -> None:
+        if not self.order_code_field.hasFocus():
+            return
+        matches = self.suggest_orders(self.order_code_field.text())
+        if matches:
+            self._suggest_popup.show_suggestions(matches)
+
+    def _on_order_field_edited(self, text: str) -> None:
+        if self._setting_order_text:
+            return
+        self._hide_error()
+        matches = self.suggest_orders(text)
+        if matches:
+            self._suggest_popup.show_suggestions(matches)
+        else:
+            self._suggest_popup.hide()
+
+    def _on_head_smart_picked(self, order_code: str) -> None:
+        self._suggest_popup.hide()
+        self._set_order_field_text(order_code)
+        self.load_order(order_code)
+
+    # ------------------------------------------------------------------
+    # Localization
+    # ------------------------------------------------------------------
+
+    def retranslate_ui(self, _lang: str = "") -> None:
+        self.title_label.setText(tr("intake.title"))
+        self.order_code_label.setText(tr("intake.order_code_label"))
+        self.order_code_field.setPlaceholderText(tr("intake.order_placeholder"))
+        self.btn_find_order.setText(tr("intake.find_order_btn"))
+        self.btn_qr_scan.setText(tr("intake.qr_scan_btn"))
+        self.btn_qr_preview.setText(tr("intake.qr_demo_btn"))
+        self.scan_box_label.setText(tr("intake.scan_box_label"))
+        self.scan_field.setPlaceholderText(tr("intake.scan_box_placeholder"))
+        self.col_box_lbl.setText(tr("intake.col.box_code"))
+        self.col_status_lbl.setText(tr("intake.col.status"))
+        self.col_action_lbl.setText(tr("intake.col.action"))
+        self._suggest_popup.header_lbl.setText(tr("intake.head_smart_header"))
+        if self._suggest_popup.isVisible() and self._suggest_popup.orders:
+            self._suggest_popup.show_suggestions(self._suggest_popup.orders)
+        if self._order is not None:
+            self._render_order_card(self._order)
 
     # ------------------------------------------------------------------
     # Public API
@@ -288,238 +1096,345 @@ class BoxIntakePage(ScrollPage):
         return self._order
 
     def reset_form(self) -> None:
-        self._box_code, self._order = None, None
+        self._suggest_popup.hide()
+        self._box_code = None
+        self._scanned_box_code = None
+        self._order = None
+        self._expanded_boxes.clear()
+        self._show_all_boxes = False
+        self._details_open = False
         self._starting_session = False
         self._last_hw_scan_code = ""
         self._last_hw_scan_ts = 0.0
         self.scan_field.clear()
-        self.order_code_field.clear()
-        self.notes_field.clear()
+        self._set_order_field_text("")
         self._hide_error()
-        self.active_box_label.setVisible(False)
-        self.reinspect_label.setVisible(False)
-        self.info_card.setVisible(False)
-        self.criteria_card.setVisible(False)
-        self.btn_start.setEnabled(False)
-        self._fill_orders()
-        QTimer.singleShot(0, self.scan_field.setFocus)
+        if self._active_session is not None:
+            self._load_order_object(
+                self._active_session.order,
+                expand_box=self._active_session.box_code.box_number,
+            )
+        else:
+            self.order_card.setVisible(False)
+            QTimer.singleShot(0, self.order_code_field.setFocus)
 
     def set_active_session(self, session: Optional[InspectionSession]) -> None:
-        """Display the active-session banner and refresh duplicate-open guards."""
+        """Sync active in-progress session state and highlight its box row."""
         self._active_session = session
-        self.resume_banner.setVisible(session is not None)
         if session is not None:
-            self.resume_label.setText(
-                f"Session {session.session_id} for box {session.box_code} "
-                f"({session.product.name}) is currently in progress."
-            )
-        if self._box_code is not None and self._order is not None:
-            self._render_loaded_box(self._box_code, self._order)
+            if self._order is None or self._order.order_code == session.order.order_code:
+                self._load_order_object(session.order, expand_box=session.box_code.box_number)
+                return
+        if self._order is not None:
+            self._render_order_card(self._order)
 
     def refresh_catalog_data(self) -> None:
-        """Refresh order dropdown and any currently loaded box after Catalog edits."""
-        selected_order_code = (
-            self.order_combo.currentData().order_code
-            if self.order_combo.currentData() is not None
-            else None
-        )
-        self._fill_orders(select_order_code=selected_order_code)
-        if self._box_code is not None and self._order is not None:
-            self._render_loaded_box(self._box_code, self._order)
+        if self._order is not None:
+            refreshed = _find_exact_order(self._repo.orders, self._order.order_code)
+            if refreshed is not None:
+                self._order = refreshed
+                self._render_order_card(refreshed)
+
+    def load_order(self, order_code_text: str) -> bool:
+        """Search & open an Order by ``order_code_text`` (or auto-resolve if a Box QR was scanned)."""
+        self._suggest_popup.hide()
+        cleaned = _strip_invisible(order_code_text)
+        if not cleaned:
+            self._show_error(tr("intake.err_empty_order"), code="ERR_EMPTY_CODE")
+            return False
+
+        # Shortcut: if operator scanned a crate's QR into the Order search field, auto-fill & load Order!
+        if _looks_like_box_qr_payload(cleaned, self._repo.orders):
+            return self.load_code(cleaned, auto_open_session=False)
+
+        raw = normalize_order_query(cleaned)
+        order = _find_exact_order(self._repo.orders, raw)
+        if order is None:
+            # Check unique separator-agnostic exact match (e.g. "dh-101" -> "DH101")
+            raw_alnum = _NON_ALNUM_RE.sub("", raw)
+            if raw_alnum:
+                alnum_exact = [
+                    o
+                    for o in self._repo.orders.values()
+                    if _NON_ALNUM_RE.sub("", normalize_order_query(o.order_code)) == raw_alnum
+                ]
+                if len(alnum_exact) == 1:
+                    order = alnum_exact[0]
+
+        if order is None:
+            matches = self.suggest_orders(cleaned)
+            if len(matches) == 1:
+                order = matches[0]
+            else:
+                avail = ", ".join(sorted(o.order_code for o in self._repo.orders.values())) or "—"
+                self._show_error(
+                    tr("intake.err_order_not_found", code=raw or cleaned, avail=avail),
+                    code="ERR_ORDER_NOT_FOUND",
+                )
+                self.order_card.setVisible(False)
+                self._order = None
+                self._box_code = None
+                self._scanned_box_code = None
+                return False
+
+        self._hide_error()
+        self._scanned_box_code = None
+        self.scan_field.clear()
+        active_box_no: Optional[int] = None
+        if self._active_session is not None and self._active_session.order.order_code == order.order_code:
+            active_box_no = self._active_session.box_code.box_number
+        self._load_order_object(order, expand_box=active_box_no)
+        QTimer.singleShot(0, self.scan_field.setFocus)
+        return True
 
     def lookup_by_order_code(self, order_code_text: str, box_number: Optional[int] = None) -> bool:
-        """Look up an order manually by typed ``order_code_text`` and load a box."""
-        raw = order_code_text.strip().upper()
-        if raw.startswith("AGS:") and "-" in raw:
-            return self.load_code(raw)
-        if raw.startswith("AGS:"):
-            raw = raw[4:].strip()
-        if _BARE_BOX_RE.match(raw):
-            return self.load_code(f"AGS:{raw}")
-        if not raw:
-            self._show_error(
-                "Enter an Order Code (e.g. DH00123) to look up.",
-                code="ERR_EMPTY_CODE",
-            )
-            self._clear_loaded_cards()
-            return False
+        ok = self.load_order(order_code_text)
+        if ok and box_number is not None and self._order is not None:
+            if 1 <= box_number <= self._order.total_boxes:
+                self._box_code = BoxCode(self._order.order_code, box_number, self._order.total_boxes)
+                self._expanded_boxes.add(box_number)
+                self._render_order_card(self._order)
+        return ok
 
-        order = self._repo.orders.get(raw)
-        if order is None:
-            self._show_error(
-                f"Order {raw} was not found. Available orders: "
-                + ", ".join(sorted(self._repo.orders.keys())) + ".",
-                code="ERR_ORDER_NOT_FOUND",
-            )
-            self._clear_loaded_cards()
-            return False
+    def load_code(self, text: str, *, auto_open_session: bool = False) -> bool:
+        """Resolve a box QR string, auto-fill & display its Order, and highlight that box.
 
-        for idx in range(self.order_combo.count()):
-            item_order: Optional[Order] = self.order_combo.itemData(idx)
-            if item_order is not None and item_order.order_code == order.order_code:
-                self.order_combo.blockSignals(True)
-                self.order_combo.setCurrentIndex(idx)
-                self.order_combo.blockSignals(False)
-                self._on_order_changed()
-                break
-
-        target_box = box_number if box_number is not None else self.box_spin.value()
-        if not 1 <= target_box <= order.total_boxes:
-            target_box = 1
-        self.box_spin.setValue(target_box)
-        self.order_code_field.setText(order.order_code)
-        return self.load_code(BoxCode(order.order_code, target_box, order.total_boxes).text)
-
-    def load_code(self, text: str) -> bool:
-        """Validate ``text`` against active orders and populate Order/Lot/Criteria cards."""
+        By default ``auto_open_session=False`` so scanning a QR code does NOT immediately
+        switch to the Camera Feed — the operator triggers inspection manually via the row button.
+        """
+        self._suggest_popup.hide()
         self._starting_session = False
-        try:
-            box_code, order = self._repo.resolve_box(text)
-        except ValueError as exc:
-            err_code, err_msg = classify_intake_error(text, str(exc))
+        cleaned = _strip_invisible(text)
+        if not cleaned:
+            err_code, err_msg = classify_intake_error(str(text or ""), "")
             self._show_error(err_msg, code=err_code)
-            self._clear_loaded_cards()
             return False
 
-        self._box_code, self._order = box_code, order
-        self.scan_field.setText(box_code.text)
+        normalized_payload = self._expand_short_box_input(cleaned)
+        try:
+            box_code, resolved_order = self._repo.resolve_box(normalized_payload)
+        except ValueError as exc:
+            err_code, err_msg = classify_intake_error(cleaned, str(exc))
+            self._show_error(err_msg, code=err_code)
+            return False
+
         self._hide_error()
-        self._render_loaded_box(box_code, order)
-        if self.btn_start.isEnabled():
-            self.btn_start.setFocus()
+        self._box_code = box_code
+        self._scanned_box_code = box_code
+        self._set_order_field_text(resolved_order.order_code)
+        self.scan_field.setText(box_code.text)
+        self._load_order_object(resolved_order, expand_box=box_code.box_number)
+
+        if auto_open_session:
+            self.scan_field.clear()
+            if self._active_session is not None and self._active_session.box_code == box_code:
+                self.resume_requested.emit()
+            else:
+                self._request_start_box(box_code)
         return True
 
     # ------------------------------------------------------------------
-    # Rendering helpers
+    # Internal helpers & Rendering
     # ------------------------------------------------------------------
 
-    def _clear_loaded_cards(self) -> None:
-        self._box_code, self._order = None, None
-        self.info_card.setVisible(False)
-        self.criteria_card.setVisible(False)
-        self.active_box_label.setVisible(False)
-        self.reinspect_label.setVisible(False)
-        self.btn_start.setEnabled(False)
+    def _expand_short_box_input(self, raw: str) -> str:
+        """Allow scanning full ``AGS:...``, UUID ``scan_token``, ``<ORDER>-<BOX>``, or ``<BOX>``."""
+        cleaned = re.sub(r"\s+", "", _strip_invisible(raw))
+        upper = cleaned.upper()
+        if self._order is not None and upper.isdigit():
+            box_no = int(upper)
+            if 1 <= box_no <= self._order.total_boxes:
+                return BoxCode(self._order.order_code, box_no, self._order.total_boxes).text
+        m = _ORDER_DASH_BOX_RE.match(upper)
+        if m:
+            ord_code = m.group("order")
+            box_no = int(m.group("box"))
+            target_order = _find_exact_order(self._repo.orders, ord_code)
+            if target_order is not None and 1 <= box_no <= target_order.total_boxes:
+                return BoxCode(target_order.order_code, box_no, target_order.total_boxes).text
+        return cleaned
 
-    def _render_loaded_box(self, box_code: BoxCode, order: Order) -> None:
+    def _load_order_object(self, order: Order, *, expand_box: Optional[int] = None) -> None:
+        same_order = self._order is not None and self._order.order_code == order.order_code
+        self._order = order
+        self._set_order_field_text(order.order_code)
+        if not same_order:
+            self._expanded_boxes.clear()
+            self._show_all_boxes = False
+            self._details_open = False
+        if expand_box is not None:
+            self._expanded_boxes.add(expand_box)
+            if expand_box > self._INITIAL_VISIBLE_BOXES:
+                self._show_all_boxes = True
+        self._render_order_card(order)
+        self.order_card.setVisible(True)
+
+    def _box_state_info(self, order: Order, box_code: BoxCode) -> tuple[str, str, bool, bool]:
+        """Return ``(state_key, session_id_text, has_history, can_start)`` for ``box_code``."""
+        prior = self._repo.records_for_box(box_code)
+        has_history = len(prior) > 0
+
+        if self._active_session is not None and self._active_session.box_code == box_code:
+            return ("in_progress", self._active_session.session_id, has_history, False)
+
+        if not prior:
+            return ("uninspected", "", False, True)
+
+        latest = sorted(prior, key=lambda r: r.session.started_at)[-1]
+        sid = latest.session_id
+        if latest.status == SessionStatus.IN_PROGRESS:
+            return ("in_progress", sid, True, True)
+        if latest.status == SessionStatus.PENDING_REVIEW or latest.review is None:
+            return ("pending", sid, True, False)
+        if latest.review.decision == ReviewerDecision.RE_INSPECT:
+            return ("reinspect", sid, True, True)
+        if latest.review.decision == ReviewerDecision.PASS:
+            return ("passed", sid, True, False)
+        return ("failed", sid, True, False)
+
+    def _render_order_card(self, order: Order) -> None:
         product = order.product
-        size = f"{order.total_boxes} boxes"
+        self.order_heading_label.setText(tr("intake.order_heading", code=order.order_code))
+        self.order_sub_label.setText(f"{order.supplier}  ·  {product.name}")
+
         if order.expected_quantity is not None:
-            approx = max(1, round(order.expected_quantity / order.total_boxes))
-            size += f" · {order.expected_quantity} units (~{approx}/box)"
-        healthy = product.detect_classes[0] if product.detect_classes else "—"
-        defects = ", ".join(product.detect_classes[1:]) if len(product.detect_classes) > 1 else "none"
-        progress_text = self._order_progress_text(order.order_code)
-
-        self.info_grid.set_items([
-            ("Order",             order.order_code),
-            ("Box",               f"{box_code.box_number} of {order.total_boxes}  ({box_code.text})"),
-            ("Lot Size",          size),
-            ("Declared Category", product.category),
-            ("Declared Product",  f"{product.name} ({product.code})"),
-            ("Supplier",          order.supplier),
-            ("YOLO Model",        product.model_file),
-            ("Detect Classes",    f"{healthy} (healthy) · defects: {defects}"),
-            ("Lot Progress",      progress_text),
-        ])
-
-        self._populate_criteria_card(product)
-
-        previous = self._repo.records_for_box(box_code)
-        self.reinspect_label.setVisible(bool(previous))
-        if previous:
-            self.reinspect_label.setText(self._format_reinspection_warning(previous))
-
-        already_open = (
-            self._active_session is not None
-            and self._active_session.box_code == box_code
-        )
-        self.active_box_label.setVisible(already_open)
-        if already_open and self._active_session is not None:
-            self.active_box_label.setText(
-                f"⚠   [ERR_SESSION_ALREADY_OPEN] Box {box_code} is already open in active "
-                f"session {self._active_session.session_id}. Only one open session per box "
-                "is allowed (D-021) — click 'Resume Inspection →' above."
+            self.order_lot_summary_label.setText(
+                tr("intake.lot_boxes_and_qty", boxes=order.total_boxes, qty=order.expected_quantity)
+            )
+        else:
+            self.order_lot_summary_label.setText(
+                tr("intake.lot_boxes_only", boxes=order.total_boxes)
             )
 
-        self.info_card.setVisible(True)
-        self.criteria_card.setVisible(True)
-        self.btn_start.setEnabled(not already_open)
-
-    def _populate_criteria_card(self, product: Product) -> None:
-        healthy = product.detect_classes[0] if product.detect_classes else "—"
-        self.criteria_summary_grid.set_items([
-            ("Healthy Class",       healthy),
-            ("Minimum Objects",     f"≥ {product.min_objects} objects (else Needs Review)"),
-            ("Minimum Confidence",  f"≥ {product.min_confidence:.0%} mean confidence"),
-        ])
-
-        rows: list[list[str]] = []
-        configured_classes: set[str] = set()
-        for c in product.criteria:
-            configured_classes.add(c.defect_class)
-            if c.is_critical:
-                rows.append([
-                    c.defect_class,
-                    "0.0% (Zero tolerance)",
-                    "▲ Critical Defect",
-                    "Propose FAIL immediately on ≥ 1 unit",
-                ])
-            else:
-                rows.append([
-                    c.defect_class,
-                    f"{c.max_ratio:.1%}",
-                    "Standard Threshold",
-                    f"Propose FAIL when share exceeds {c.max_ratio:.1%}",
-                ])
-
-        for cls_name in product.detect_classes[1:]:
-            if cls_name not in configured_classes:
-                rows.append([
-                    cls_name,
-                    "—",
-                    "Unconfigured",
-                    "Counted only (no automatic Fail threshold)",
-                ])
-
-        if not rows:
-            rows.append(["—", "—", "No defect classes", "Only Needs-Review gates apply"])
-
-        self.criteria_table.set_rows(rows)
-        row_height = max(1, len(rows)) * 42 + 44
-        self.criteria_table.setFixedHeight(min(260, max(120, row_height)))
-        self.rules_summary_label.setText(
-            "Rule evaluation order:  " + "   ·   ".join(describe_rules(product))
+        self.btn_order_details.setText(
+            tr("intake.order_details_collapse" if self._details_open else "intake.order_details_expand")
         )
+        self.details_drawer.setVisible(self._details_open)
+        if self._details_open:
+            progress_txt = self._order_progress_text(order.order_code)
+            self.details_grid.set_items([
+                ("Category", product.category),
+                ("Product", f"{product.name} ({product.code})"),
+                ("Lot Progress", progress_txt),
+            ])
+            self.details_rules_label.setText("  ·  ".join(describe_rules(product)))
+
+        # Clear existing box rows
+        while self._rows_layout.count():
+            w = self._rows_layout.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+
+        total = max(1, order.total_boxes)
+        visible_count = total if self._show_all_boxes else min(total, self._INITIAL_VISIBLE_BOXES)
+
+        for box_no in range(1, visible_count + 1):
+            bc = BoxCode(order.order_code, box_no, total)
+            state_key, sid_txt, has_hist, can_start = self._box_state_info(order, bc)
+            is_scanned = self._scanned_box_code is not None and self._scanned_box_code == bc
+            row_widget = _BoxRowWidget(
+                box_code=bc,
+                state_key=state_key,
+                expanded=(box_no in self._expanded_boxes),
+                is_scanned=is_scanned,
+                session_id_text=sid_txt,
+                has_history=has_hist,
+                can_start=can_start,
+                parent=self._rows_holder,
+            )
+            row_widget.toggle_requested.connect(self._on_toggle_box_row)
+            row_widget.start_requested.connect(self._request_start_box)
+            row_widget.resume_requested.connect(self.resume_requested)
+            row_widget.history_requested.connect(self.history_requested)
+            self._rows_layout.addWidget(row_widget)
+
+        remaining = max(0, total - self._INITIAL_VISIBLE_BOXES)
+        if remaining > 0:
+            self.btn_show_more.setVisible(True)
+            self.btn_show_more.setText(
+                tr("intake.show_less_boxes")
+                if self._show_all_boxes
+                else tr("intake.show_more_boxes", n=remaining)
+            )
+        else:
+            self.btn_show_more.setVisible(False)
 
     def _order_progress_text(self, order_code: str) -> str:
-        for summary in self._repo.order_summaries():
-            if summary.order.order_code == order_code:
-                return (
-                    f"{summary.passed}/{summary.order.total_boxes} passed, "
-                    f"{summary.pending} pending, {summary.failed} failed, "
-                    f"{summary.remaining} remaining"
-                )
-        return "0 inspected"
-
-    @staticmethod
-    def _format_reinspection_warning(previous: list[InspectionRecord]) -> str:
-        latest = sorted(previous, key=lambda r: r.session.started_at)[-1]
-        if latest.review is not None:
-            outcome = f"Completed — Reviewer: {latest.review.decision.value}"
-        else:
-            outcome = f"Pending Review — AI: {latest.assessment.recommendation.value}"
-        return (
-            f"▲  This box already has {len(previous)} prior session(s) "
-            f"(latest: {latest.session_id}, {outcome}). Starting will open a new "
-            "re-inspection session; earlier sessions are preserved as audit history (D-021)."
+        summaries = (
+            self._repo.sample_progress()
+            if hasattr(self._repo, "sample_progress")
+            else self._repo.order_summaries()
         )
+        for summary in summaries:
+            if summary.order.order_code == order_code:
+                return summary.text
+        return "0 inspected"
 
     # ------------------------------------------------------------------
     # Handlers
     # ------------------------------------------------------------------
 
-    def _on_scan_return_pressed(self) -> None:
+    def _on_find_order_clicked(self) -> None:
+        text = self.order_code_field.text()
+        cleaned = _strip_invisible(text)
+        if (
+            cleaned
+            and not _looks_like_box_qr_payload(cleaned, self._repo.orders)
+            and _find_exact_order(self._repo.orders, cleaned) is None
+        ):
+            matches = self.suggest_orders(cleaned)
+            if len(matches) > 1 and self.isVisible():
+                self._hide_error()
+                self.order_code_field.setFocus()
+                self._suggest_popup.show_suggestions(matches)
+                return
+        self._suggest_popup.hide()
+        self.load_order(text)
+
+    def _on_open_quick_qr_scan(self) -> None:
+        self._suggest_popup.hide()
+        dialog = _QuickQrScanDialog(parent=self, is_demo=self._is_demo)
+        dialog.open_demo_requested.connect(self._on_open_qr_demo_dialog)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.payload:
+            self.load_code(dialog.payload, auto_open_session=False)
+        dialog.deleteLater()
+
+    def _on_open_qr_demo_dialog(self) -> None:
+        """Open QR / Barcode generator & USB scanner simulator (available in ``--demo`` mode)."""
+        self._suggest_popup.hide()
+        initial = ""
+        if self._box_code is not None:
+            initial = self._box_code.text
+        elif self._order is not None:
+            initial = BoxCode(self._order.order_code, 1, self._order.total_boxes).text
+        dialog = QrLabelDialog(self._repo, initial_code=initial, parent=self)
+        dialog.code_scanned.connect(self._on_simulated_qr_scan)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _on_simulated_qr_scan(self, payload: str) -> None:
+        self.load_code(payload, auto_open_session=False)
+
+    def _toggle_order_details(self) -> None:
+        self._details_open = not self._details_open
+        if self._order is not None:
+            self._render_order_card(self._order)
+
+    def _toggle_show_all_boxes(self) -> None:
+        self._show_all_boxes = not self._show_all_boxes
+        if self._order is not None:
+            self._render_order_card(self._order)
+
+    def _on_toggle_box_row(self, box_number: int) -> None:
+        if box_number in self._expanded_boxes:
+            self._expanded_boxes.discard(box_number)
+        else:
+            self._expanded_boxes.add(box_number)
+        if self._order is not None:
+            self._box_code = BoxCode(self._order.order_code, box_number, self._order.total_boxes)
+            self._render_order_card(self._order)
+
+    def _on_box_qr_scanned(self) -> None:
         raw = self.scan_field.text()
         normalized = raw.strip().upper()
         now = time.monotonic()
@@ -532,78 +1447,37 @@ class BoxIntakePage(ScrollPage):
             return
         self._last_hw_scan_code = normalized
         self._last_hw_scan_ts = now
-        self.load_code(raw)
+        # Do NOT auto-switch to Camera Feed — load Order & select box, require manual button click
+        self.load_code(raw, auto_open_session=False)
 
-    def _on_find_order_clicked(self) -> None:
-        self.lookup_by_order_code(self.order_code_field.text())
-
-    def _on_open_qr_dialog(self) -> None:
-        initial = self._box_code.text if self._box_code is not None else ""
-        dialog = QrLabelDialog(self._repo, initial_code=initial, parent=self)
-        dialog.code_scanned.connect(self._on_simulated_qr_scan)
-        dialog.exec()
-        dialog.deleteLater()
-
-    def _on_simulated_qr_scan(self, payload: str) -> None:
-        self.scan_field.setText(payload)
-        self.load_code(payload)
-
-    def _fill_orders(self, select_order_code: Optional[str] = None) -> None:
-        self.order_combo.blockSignals(True)
-        self.order_combo.clear()
-        target_index = 0
-        for idx, order in enumerate(self._repo.orders.values()):
-            self.order_combo.addItem(
-                f"{order.order_code}  ·  {order.product.name} ({order.product.category})  ·  "
-                f"{order.supplier}  ·  {order.total_boxes} boxes",
-                userData=order,
-            )
-            if select_order_code and order.order_code == select_order_code:
-                target_index = idx
-        if self.order_combo.count() > 0:
-            self.order_combo.setCurrentIndex(target_index)
-        self.order_combo.blockSignals(False)
-        self._on_order_changed()
-
-    def _on_order_changed(self) -> None:
-        order: Optional[Order] = self.order_combo.currentData()
-        self.box_spin.setRange(1, order.total_boxes if order else 1)
-        self.box_spin.setSuffix(f"  /  {order.total_boxes}" if order else "")
-
-    def _on_lookup(self) -> None:
-        selected: Optional[Order] = self.order_combo.currentData()
-        if selected is not None:
-            self.load_code(
-                BoxCode(selected.order_code, self.box_spin.value(), selected.total_boxes).text
-            )
-
-    def _on_start(self) -> None:
-        if self._starting_session or self._box_code is None or self._order is None:
+    def _request_start_box(self, box_code: BoxCode) -> None:
+        if self._starting_session or self._order is None:
             return
-        if self._active_session is not None and self._active_session.box_code == self._box_code:
+        if self._active_session is not None and self._active_session.box_code == box_code:
+            self.resume_requested.emit()
             return
         self._starting_session = True
-        self.btn_start.setEnabled(False)
-        box_code, order = self._box_code, self._order
-        notes = self.notes_field.toPlainText().strip()
+        self._box_code = box_code
         try:
-            self.session_requested.emit(box_code, order, notes)
+            self.session_requested.emit(box_code, self._order, "")
         finally:
-            # If navigation was cancelled (e.g., active session could not be released), re-enable
-            if self._box_code is not None:
-                self._starting_session = False
-                self.btn_start.setEnabled(True)
+            self._starting_session = False
 
     def _show_error(self, message: str, code: str = "ERR_INVALID_FORMAT") -> None:
         self.last_error_code = code
-        self.error_label.setText(f"⚠   [{code}]  {message}")
+        self.error_label.setText(f"⚠   {message}")
         self.error_label.setVisible(True)
 
     def _hide_error(self) -> None:
         self.last_error_code = None
         self.error_label.setVisible(False)
 
+    def hideEvent(self, event) -> None:  # noqa: N802 — Qt override
+        self._suggest_popup.hide()
+        super().hideEvent(event)
+
     def showEvent(self, event) -> None:  # noqa: N802 — Qt override
         super().showEvent(event)
         self.refresh_catalog_data()
-        QTimer.singleShot(0, self.scan_field.setFocus)
+        target_focus = self.scan_field if self._order is not None else self.order_code_field
+        QTimer.singleShot(0, target_focus.setFocus)

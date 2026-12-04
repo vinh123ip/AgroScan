@@ -1,4 +1,4 @@
-"""Reports & Analytics Page — KPI summaries, order aggregation, and PDF/Excel export (T3.2, D-022)."""
+"""Reports & Analytics Page — Database Design v1.2 KPIs, 15-table inventory, and PDF/Excel export."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -20,24 +21,35 @@ from PySide6.QtWidgets import (
 )
 
 from agroscan.models.inspection_models import (
+    DatabaseReportSnapshot,
     InspectionRecord,
     OrderSummary,
     ReviewerDecision,
 )
+from agroscan.services.i18n import language_manager, tr
 from agroscan.services.mock_repository import MockRepository
 from agroscan.services.pdf_report_service import (
     DEFAULT_EXPORTS_DIR,
     export_report_excel,
     export_summary_report_pdf,
 )
+from agroscan.ui.components.analytics_charts import (
+    AnalyticsCard,
+    ChartPillToggle,
+    DailyTrendChart,
+    LotProgressChart,
+    LotProgressItem,
+    QualityDistributionChart,
+    ResponsiveChartRow,
+    ResponsiveKpiGrid,
+)
 from agroscan.ui.components.data_table import DataTable
 from agroscan.ui.components.page_layout import PageHeader, ScrollPage, SectionCard
-from agroscan.ui.components.stat_card_widget import StatCardWidget
 from agroscan.ui.formatting import fmt_datetime
 
 
 class ReportsPage(ScrollPage):
-    """Order-level KPI reports, daily outcome statistics, and PDF/Excel export."""
+    """Database Design v1.2 KPI reports, 15-table schema counts, daily stats, and PDF/Excel export."""
 
     report_exported = Signal(str, str)  # (format, file_path)
 
@@ -46,113 +58,187 @@ class ReportsPage(ScrollPage):
         self._repo = repo
         self._filtered_records: list[InspectionRecord] = []
         self._filtered_summaries: list[OrderSummary] = []
+        self._snapshot: Optional[DatabaseReportSnapshot] = None
         self._init_ui()
+        language_manager().language_changed.connect(self.retranslate_ui)
         self.refresh()
 
     def _init_ui(self) -> None:
-        self.body.addWidget(
-            PageHeader(
-                "Reports & Analytics",
-                "Order-level quality summaries, daily inspection outcomes, and PDF/Excel exports.",
-                is_mock=False,
-            )
+        self.header = PageHeader(
+            tr("reports.title"),
+            tr("reports.subtitle"),
+            is_mock=False,
         )
+        self.body.addWidget(self.header)
 
-        # Filter & Export Toolbar
-        filter_card = SectionCard("Filter & Export Controls")
-        bar = QHBoxLayout()
-        bar.setSpacing(12)
+        # Filter & Export Toolbar (responsive 2-row layout)
+        self.filter_card = SectionCard(tr("reports.filter_card"))
+        row1 = QHBoxLayout()
+        row1.setSpacing(10)
 
-        prod_lbl = QLabel("Product:")
-        prod_lbl.setObjectName("FormLabel")
+        self.prod_lbl = QLabel(tr("reports.product_label"))
+        self.prod_lbl.setObjectName("InlineFormLabel")
         self.product_combo = QComboBox()
         self.product_combo.setObjectName("FormCombo")
-        self.product_combo.setMinimumWidth(180)
-        bar.addWidget(prod_lbl)
-        bar.addWidget(self.product_combo)
+        self.product_combo.setMinimumWidth(80)
+        self.product_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.product_combo.setMinimumContentsLength(6)
+        row1.addWidget(self.prod_lbl)
+        row1.addWidget(self.product_combo, 1)
 
-        from_lbl = QLabel("From:")
-        from_lbl.setObjectName("FormLabel")
+        self.from_lbl = QLabel(tr("reports.from_label"))
+        self.from_lbl.setObjectName("InlineFormLabel")
         self.start_date_edit = QDateEdit()
         self.start_date_edit.setObjectName("FormField")
         self.start_date_edit.setCalendarPopup(True)
         self.start_date_edit.setDisplayFormat("yyyy-MM-dd")
-        self.start_date_edit.setDate(QDate.currentDate().addDays(-14))
-        bar.addWidget(from_lbl)
-        bar.addWidget(self.start_date_edit)
+        self.start_date_edit.setDate(QDate.currentDate().addDays(-30))
+        row1.addWidget(self.from_lbl)
+        row1.addWidget(self.start_date_edit)
 
-        to_lbl = QLabel("To:")
-        to_lbl.setObjectName("FormLabel")
+        self.to_lbl = QLabel(tr("reports.to_label"))
+        self.to_lbl.setObjectName("InlineFormLabel")
         self.end_date_edit = QDateEdit()
         self.end_date_edit.setObjectName("FormField")
         self.end_date_edit.setCalendarPopup(True)
         self.end_date_edit.setDisplayFormat("yyyy-MM-dd")
         self.end_date_edit.setDate(QDate.currentDate())
-        bar.addWidget(to_lbl)
-        bar.addWidget(self.end_date_edit)
+        row1.addWidget(self.to_lbl)
+        row1.addWidget(self.end_date_edit)
+        self.filter_card.body.addLayout(row1)
 
-        self.btn_refresh = QPushButton("Apply Filter")
+        row2 = QHBoxLayout()
+        row2.setSpacing(10)
+        self.scope_label = QLabel("")
+        self.scope_label.setObjectName("HintLabel")
+        self.scope_label.setWordWrap(True)
+        self.scope_label.setMinimumWidth(0)
+        row2.addWidget(self.scope_label, 1)
+
+        self.btn_refresh = QPushButton(tr("reports.apply_filter"))
         self.btn_refresh.setObjectName("SecondaryButton")
-        self.btn_export_pdf = QPushButton("📄  Export PDF")
-        self.btn_export_pdf.setObjectName("PrimaryButton")
-        self.btn_export_excel = QPushButton("📊  Export Excel (.xlsx)")
+        self.btn_export_excel = QPushButton(tr("reports.export_excel"))
         self.btn_export_excel.setObjectName("SecondaryButton")
-
-        for btn in (self.btn_refresh, self.btn_export_pdf, self.btn_export_excel):
+        self.btn_export_pdf = QPushButton(tr("reports.export_pdf"))
+        self.btn_export_pdf.setObjectName("PrimaryButton")
+        for btn in (self.btn_refresh, self.btn_export_excel, self.btn_export_pdf):
             btn.setFixedHeight(40)
+            btn.setMinimumWidth(0)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-
-        bar.addWidget(self.btn_refresh)
-        bar.addStretch()
-        bar.addWidget(self.btn_export_excel)
-        bar.addWidget(self.btn_export_pdf)
-        filter_card.body.addLayout(bar)
+            row2.addWidget(btn)
+        self.filter_card.body.addLayout(row2)
 
         self.status_label = QLabel("")
         self.status_label.setObjectName("HintLabel")
-        filter_card.body.addWidget(self.status_label)
-        self.body.addWidget(filter_card)
+        self.status_label.setWordWrap(True)
+        self.status_label.setVisible(False)
+        self.filter_card.body.addWidget(self.status_label)
+        self.body.addWidget(self.filter_card)
 
         # KPI Cards
-        self._kpi_grid = QGridLayout()
-        self._kpi_grid.setSpacing(20)
-        self.body.addLayout(self._kpi_grid)
+        self.kpi_grid = ResponsiveKpiGrid(breakpoint_px=740)
+        self.body.addWidget(self.kpi_grid)
 
-        # Order-Level Summaries (D-022)
-        order_card = SectionCard("Order-Level Quality Summary (D-022)")
+        # Visual Analytics Suite (3.5.5.2): Trends + Quality Distribution + Lot Progress
+        self.range_pills = ChartPillToggle(
+            [("7", "7D"), ("14", "14D"), ("30", "30D")],
+            initial_key="30",
+        )
+        self.trend_card = AnalyticsCard(
+            tr("reports.trend_chart_section"),
+            header_Right=self.range_pills,
+        )
+        self.trend_chart = DailyTrendChart(height=232)
+        self.trend_card.body.addWidget(self.trend_chart)
+
+        self.quality_mode_pills = ChartPillToggle(
+            [
+                ("outcomes", tr("chart.quality.mode_outcomes")),
+                ("defects", tr("chart.quality.mode_defects")),
+            ],
+            initial_key="outcomes",
+        )
+        self.quality_card = AnalyticsCard(
+            tr("reports.quality_chart_section"),
+            header_Right=self.quality_mode_pills,
+        )
+        self.quality_chart = QualityDistributionChart(height=232)
+        self.quality_card.body.addWidget(self.quality_chart)
+
+        self.analytics_top_row = ResponsiveChartRow(
+            self.trend_card,
+            self.quality_card,
+            left_stretch=6,
+            right_stretch=5,
+            breakpoint_px=860,
+        )
+        self.body.addWidget(self.analytics_top_row)
+
+        self.progress_card = AnalyticsCard(tr("reports.progress_chart_section"))
+        self.progress_chart = LotProgressChart(
+            max_visible=8,
+            min_height=185,
+            auto_height=True,
+        )
+        self.progress_card.body.addWidget(self.progress_chart)
+        self.body.addWidget(self.progress_card)
+
+        # 1. Lot & Order Sampling Summaries (DB v1.2)
+        self.order_card = SectionCard(tr("reports.lot_summary_section"))
         self.order_table = DataTable(
             [
                 "Order Code",
+                "Lot",
                 "Product",
-                "Supplier",
-                "Total Boxes",
+                "Boxes (N)",
+                "Sample (n)",
                 "Passed",
                 "Failed",
                 "Pending",
-                "Remaining",
-                "Summary",
+                "Re-inspect",
+                "Draft",
+                "Rem.",
+                "Signed Decision",
             ]
         )
-        self.order_table.setMinimumHeight(220)
-        order_card.body.addWidget(self.order_table)
-        self.body.addWidget(order_card)
+        o_header = self.order_table.horizontalHeader()
+        for col_idx in (1, 3, 4, 5, 6, 7, 8, 9, 10):
+            o_header.setSectionResizeMode(col_idx, QHeaderView.ResizeMode.ResizeToContents)
+        self.order_card.body.addWidget(self.order_table)
+        self.body.addWidget(self.order_card)
 
-        # Daily Outcomes
-        daily_card = SectionCard("Daily Inspection Outcomes")
-        self.daily_table = DataTable(["Date", "Passed", "Failed", "Pending", "Total Sessions"])
-        self.daily_table.setMinimumHeight(200)
-        daily_card.body.addWidget(self.daily_table)
-        self.body.addWidget(daily_card)
+        # 2. Database Design v1.2 Schema Inventory & Live Record Counts (15 Base Tables + 3 Views)
+        self.schema_card = SectionCard(tr("reports.schema_section"))
+        self.schema_table = DataTable(["#", "Schema Object", "Type", "Records", "Domain Role"])
+        s_header = self.schema_table.horizontalHeader()
+        s_header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        s_header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        s_header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        s_header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        s_header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self.schema_card.body.addWidget(self.schema_table)
+        self.body.addWidget(self.schema_card)
 
-        # Export History
-        history_card = SectionCard("Export History")
+        # 3. Daily Outcomes
+        self.daily_card = SectionCard(tr("reports.daily_section"))
+        self.daily_table = DataTable(["Date", "Passed", "Failed", "Pending / Re-inspect", "Total Attempts"])
+        self.daily_card.body.addWidget(self.daily_table)
+        self.body.addWidget(self.daily_card)
+
+        # 4. Export History
+        self.history_card = SectionCard(tr("reports.history_section"))
         self.export_table = DataTable(["Exported At", "Format", "File Path", "Filter Applied"])
-        self.export_table.setMinimumHeight(160)
-        history_card.body.addWidget(self.export_table)
-        self.body.addWidget(history_card)
+        self.history_card.body.addWidget(self.export_table)
+        self.body.addWidget(self.history_card)
         self.body.addStretch()
 
         self.product_combo.currentIndexChanged.connect(lambda _: self.refresh())
+        self.start_date_edit.dateChanged.connect(lambda _: self._sync_range_pills())
+        self.end_date_edit.dateChanged.connect(lambda _: self._sync_range_pills())
+        self.range_pills.selection_changed.connect(self._on_range_preset_selected)
+        self.quality_mode_pills.selection_changed.connect(self.quality_chart.set_mode)
         self.btn_refresh.clicked.connect(self.refresh)
         self.btn_export_pdf.clicked.connect(self._on_export_pdf_clicked)
         self.btn_export_excel.clicked.connect(self._on_export_excel_clicked)
@@ -161,12 +247,70 @@ class ReportsPage(ScrollPage):
         current = self.product_combo.currentData()
         self.product_combo.blockSignals(True)
         self.product_combo.clear()
-        self.product_combo.addItem("All Products", userData=None)
+        self.product_combo.addItem(tr("reports.all_products"), userData=None)
         for prod in self._repo.products:
             self.product_combo.addItem(f"{prod.name} ({prod.code})", userData=prod.code)
         idx = self.product_combo.findData(current)
         self.product_combo.setCurrentIndex(max(0, idx))
         self.product_combo.blockSignals(False)
+
+    def _on_range_preset_selected(self, days_key: str) -> None:
+        try:
+            days = int(days_key)
+        except ValueError:
+            return
+        end_q = self.end_date_edit.date()
+        offset = 30 if days == 30 else max(0, days - 1)
+        self.start_date_edit.blockSignals(True)
+        self.start_date_edit.setDate(end_q.addDays(-offset))
+        self.start_date_edit.blockSignals(False)
+        self.refresh()
+
+    def _sync_range_pills(self) -> None:
+        start, end = self._current_date_range()
+        span = (end - start).days
+        if span in (6, 7):
+            self.range_pills.set_active("7")
+        elif span in (13, 14):
+            self.range_pills.set_active("14")
+        elif span in (29, 30):
+            self.range_pills.set_active("30")
+        else:
+            self.range_pills.set_active("")
+
+    def retranslate_ui(self, _lang: str = "") -> None:
+        labels = self.header.findChildren(QLabel)
+        if len(labels) >= 2:
+            labels[0].setText(tr("reports.title"))
+            labels[1].setText(tr("reports.subtitle"))
+        self.prod_lbl.setText(tr("reports.product_label"))
+        self.from_lbl.setText(tr("reports.from_label"))
+        self.to_lbl.setText(tr("reports.to_label"))
+        self.btn_refresh.setText(tr("reports.apply_filter"))
+        self.btn_export_excel.setText(tr("reports.export_excel"))
+        self.btn_export_pdf.setText(tr("reports.export_pdf"))
+
+        for card, key in (
+            (self.filter_card, "reports.filter_card"),
+            (self.order_card, "reports.lot_summary_section"),
+            (self.schema_card, "reports.schema_section"),
+            (self.daily_card, "reports.daily_section"),
+            (self.history_card, "reports.history_section"),
+        ):
+            title_lbl = card.findChild(QLabel, "FormSectionTitle")
+            if title_lbl is not None:
+                title_lbl.setText(tr(key).upper())
+
+        self.trend_card.set_title(tr("reports.trend_chart_section"))
+        self.quality_card.set_title(tr("reports.quality_chart_section"))
+        self.progress_card.set_title(tr("reports.progress_chart_section"))
+        self.quality_mode_pills.set_labels(
+            {
+                "outcomes": tr("chart.quality.mode_outcomes"),
+                "defects": tr("chart.quality.mode_defects"),
+            }
+        )
+        self.refresh()
 
     def _current_date_range(self) -> tuple[date, date]:
         q_start = self.start_date_edit.date()
@@ -193,65 +337,229 @@ class ReportsPage(ScrollPage):
             start=start,
             end=end,
         )
-        self._filtered_summaries = self._repo.order_summaries(product_code=prod_code)
+        if hasattr(self._repo, "sample_progress"):
+            self._filtered_summaries = self._repo.sample_progress(product_code=prod_code)
+        else:
+            self._filtered_summaries = self._repo.order_summaries(product_code=prod_code)
 
-        # KPI Cards
-        total_orders = len(self._filtered_summaries)
-        total_sessions = len(self._filtered_records)
-        reviewed = [r for r in self._filtered_records if r.review is not None]
-        passed_count = sum(1 for r in reviewed if r.review.decision == ReviewerDecision.PASS)
-        failed_count = sum(1 for r in reviewed if r.review.decision == ReviewerDecision.FAIL)
-        decided_total = passed_count + failed_count
-        pass_rate_str = f"{(passed_count / decided_total * 100):.1f}%" if decided_total > 0 else "—"
+        if hasattr(self._repo, "report_snapshot"):
+            self._snapshot = self._repo.report_snapshot(
+                product_code=prod_code, start=start, end=end
+            )
+        else:
+            self._snapshot = None
 
-        kpis = [
-            ("ORDERS TRACKED", str(total_orders), "Active orders in scope"),
-            ("INSPECTION SESSIONS", str(total_sessions), f"{len(reviewed)} reviewed"),
-            ("PASS RATE", pass_rate_str, f"{passed_count} boxes passed"),
-            ("FAILED BOXES", str(failed_count), "Confirmed by reviewer"),
-        ]
-        while self._kpi_grid.count():
-            w = self._kpi_grid.takeAt(0).widget()
-            if w:
-                w.deleteLater()
-        for col, (title, val, sub) in enumerate(kpis):
-            self._kpi_grid.addWidget(StatCardWidget(title, val, sub), 0, col)
+        snap = self._snapshot
+        base_tables_cnt = sum(1 for _, k, _, _ in snap.table_counts if k == "BASE TABLE") if snap else 15
+        views_cnt = sum(1 for _, k, _, _ in snap.table_counts if k == "VIEW") if snap else 3
+        self.scope_label.setText(
+            tr(
+                "reports.scope_summary",
+                backend=(snap.backend_mode if snap else "Database v1.2"),
+                tables=base_tables_cnt,
+                views=views_cnt,
+            )
+        )
+        self._sync_range_pills()
 
-        # Order summary table
-        self.order_table.set_rows(
-            [
-                [
-                    s.order.order_code,
-                    s.order.product.name,
-                    s.order.supplier,
-                    str(s.order.total_boxes),
-                    str(s.passed),
-                    str(s.failed),
-                    str(s.pending),
-                    str(s.remaining),
-                    s.text,
-                ]
-                for s in self._filtered_summaries
-            ],
-            self._filtered_summaries,
+        # KPI Cards (DB v1.2 sample-slot & lot-decision metrics)
+        total_lots = len(snap.lot_rows) if snap else len(self._filtered_summaries)
+        locked_lots = (
+            sum(1 for r in snap.lot_rows if str(r["plan_status"]).startswith("Locked"))
+            if snap else total_lots
+        )
+        signed_lots = (
+            sum(1 for r in snap.lot_rows if r["signed_outcome"] != "—")
+            if snap else sum(1 for s in self._filtered_summaries if s.order.lot_outcome)
+        )
+        active_slots = (
+            sum(int(r["active_slots"]) for r in snap.lot_rows)
+            if snap else sum(s.sample_size for s in self._filtered_summaries)
+        )
+        passed_slots = (
+            sum(int(r["passed_slots"]) for r in snap.lot_rows)
+            if snap else sum(s.passed for s in self._filtered_summaries)
+        )
+        failed_slots = (
+            sum(int(r["failed_slots"]) for r in snap.lot_rows)
+            if snap else sum(s.failed for s in self._filtered_summaries)
+        )
+        pending_slots = (
+            sum(int(r["pending_slots"]) + int(r["reinspect_slots"]) for r in snap.lot_rows)
+            if snap else sum(s.pending for s in self._filtered_summaries)
+        )
+        reviewed_slots = passed_slots + failed_slots
+
+        total_attempts = len(self._filtered_records)
+        reviewed_attempts = sum(
+            1 for r in self._filtered_records
+            if r.review is not None and r.review.decision != ReviewerDecision.RE_INSPECT
+        )
+        reinspect_attempts = sum(
+            1 for r in self._filtered_records
+            if r.review is not None and r.review.decision == ReviewerDecision.RE_INSPECT
+        )
+        pass_rate_str = (
+            f"{(passed_slots / reviewed_slots * 100):.1f}%"
+            if reviewed_slots > 0 else "—"
         )
 
-        # Daily outcomes table (show non-empty days or recent 7 days)
+        kpis = [
+            (
+                tr("reports.kpi.lots"),
+                str(total_lots),
+                tr("reports.kpi.lots_sub", locked=locked_lots, signed=signed_lots),
+            ),
+            (
+                tr("reports.kpi.slots"),
+                f"{reviewed_slots}/{active_slots}" if active_slots else "0",
+                tr(
+                    "reports.kpi.slots_sub",
+                    passed=passed_slots,
+                    failed=failed_slots,
+                    pending=pending_slots,
+                ),
+            ),
+            (
+                tr("reports.kpi.attempts"),
+                str(total_attempts),
+                tr(
+                    "reports.kpi.attempts_sub",
+                    reviewed=reviewed_attempts,
+                    reinspect=reinspect_attempts,
+                ),
+            ),
+            (
+                tr("reports.kpi.pass_rate"),
+                pass_rate_str,
+                tr("reports.kpi.pass_rate_sub", tables=base_tables_cnt, views=views_cnt),
+            ),
+        ]
+        self.kpi_grid.set_stats(kpis)
+
+        # Update Trends, Quality Distribution & Lot Progress Charts (3.5.5.2)
         daily = self._repo.daily_outcomes(
-            start=max(start, end - timedelta(days=14)),
+            start=start,
             end=end,
             product_code=prod_code,
         )
-        daily_rows = []
-        for day, passed, failed, pending in reversed(daily):
-            total = passed + failed + pending
-            if total > 0 or len(daily_rows) < 5:
-                daily_rows.append(
-                    [day.isoformat(), str(passed), str(failed), str(pending), str(total)]
-                )
-        self.daily_table.set_rows(daily_rows)
+        self.trend_chart.set_data(daily)
 
-        # Export history
+        if self._filtered_records:
+            rec_passed = sum(
+                1 for r in self._filtered_records
+                if r.review is not None and r.review.decision == ReviewerDecision.PASS
+            )
+            rec_failed = sum(
+                1 for r in self._filtered_records
+                if r.review is not None and r.review.decision == ReviewerDecision.FAIL
+            )
+            rec_reinspect = sum(
+                1 for r in self._filtered_records
+                if r.review is not None and r.review.decision == ReviewerDecision.RE_INSPECT
+            )
+            rec_pending = sum(1 for r in self._filtered_records if r.review is None)
+            self.quality_chart.set_quality_data(
+                passed=rec_passed,
+                failed=rec_failed,
+                pending=rec_pending,
+                reinspect=rec_reinspect,
+                records=self._filtered_records,
+            )
+        else:
+            reinspect_slots = (
+                sum(int(r["reinspect_slots"]) for r in snap.lot_rows)
+                if snap else sum(s.reinspect for s in self._filtered_summaries)
+            )
+            first_pending_slots = max(0, pending_slots - reinspect_slots)
+            self.quality_chart.set_quality_data(
+                passed=passed_slots,
+                failed=failed_slots,
+                pending=first_pending_slots,
+                reinspect=reinspect_slots,
+                records=[],
+            )
+
+        if snap is not None:
+            progress_items = [LotProgressItem.from_snapshot_lot_row(r) for r in snap.lot_rows]
+        else:
+            progress_items = [LotProgressItem.from_order_summary(s) for s in self._filtered_summaries]
+        self.progress_chart.set_items(progress_items)
+
+        # 1. Lot & Order summary table
+        if snap is not None:
+            order_rows = []
+            for idx, r in enumerate(snap.lot_rows):
+                active_s = int(r["active_slots"])
+                dec_txt = str(r["signed_outcome"])
+                if r.get("decision_version") and dec_txt != "—":
+                    dec_txt = f"v{r['decision_version']} · {dec_txt}"
+                    if r.get("override_reason"):
+                        dec_txt += " (Exception)"
+                order_rows.append([
+                    str(r["order_code"]),
+                    str(r["lot_code"]),
+                    f"{r['product_name']} ({r['product_code']})",
+                    str(r["declared_boxes"]),
+                    str(active_s) if active_s else "— (Unlocked)",
+                    str(r["passed_slots"]),
+                    str(r["failed_slots"]),
+                    str(r["pending_slots"]),
+                    str(r["reinspect_slots"]),
+                    str(r["draft_slots"]),
+                    str(r["unstarted_slots"]) if active_s else "—",
+                    dec_txt,
+                ])
+            self.order_table.set_rows(order_rows, self._filtered_summaries)
+        else:
+            self.order_table.set_rows(
+                [
+                    [
+                        s.order.order_code,
+                        s.order.lot_code or "LOT-01",
+                        s.order.product.name,
+                        str(s.order.total_boxes),
+                        str(s.sample_size) if s.sample_size else "—",
+                        str(s.passed),
+                        str(s.failed),
+                        str(max(0, s.pending - s.reinspect)),
+                        str(s.reinspect),
+                        str(s.in_progress),
+                        str(s.remaining) if s.sample_size else "—",
+                        s.order.lot_outcome or "—",
+                    ]
+                    for s in self._filtered_summaries
+                ],
+                self._filtered_summaries,
+            )
+        self.order_table.fit_height_to_rows(min_height=140, max_height=280)
+
+        # 2. Schema table (15 base tables + 3 views)
+        if snap is not None:
+            self.schema_table.set_rows([
+                [str(i), f"{snap.schema_name}.{name}", kind, str(cnt), desc]
+                for i, (name, kind, cnt, desc) in enumerate(snap.table_counts, start=1)
+            ])
+        else:
+            self.schema_table.set_rows([])
+        self.schema_table.fit_height_to_rows(min_height=160, max_height=340)
+
+        # 3. Daily outcomes table (prioritize days with activity in range, plus recent days)
+        non_empty_days = [
+            [day.isoformat(), str(passed), str(failed), str(pending), str(passed + failed + pending)]
+            for day, passed, failed, pending in reversed(daily)
+            if (passed + failed + pending) > 0
+        ]
+        zero_days = [
+            [day.isoformat(), "0", "0", "0", "0"]
+            for day, passed, failed, pending in reversed(daily)
+            if (passed + failed + pending) == 0
+        ]
+        daily_rows = (non_empty_days + zero_days)[:8]
+        self.daily_table.set_rows(daily_rows)
+        self.daily_table.fit_height_to_rows(min_height=130, max_height=260)
+
+        # 4. Export history
         history = getattr(self._repo, "export_history", [])
         self.export_table.set_rows(
             [
@@ -259,6 +567,7 @@ class ReportsPage(ScrollPage):
                 for ts, fmt, path, flt in history
             ]
         )
+        self.export_table.fit_height_to_rows(min_height=120, max_height=240)
 
     def export_pdf_to(self, output_path: Optional[Union[Path, str]] = None) -> Path:
         """Programmatic PDF export (also called by UI button)."""
@@ -268,10 +577,12 @@ class ReportsPage(ScrollPage):
             summaries=self._filtered_summaries,
             output_path=output_path,
             filter_description=filter_desc,
+            snapshot=self._snapshot,
         )
         if hasattr(self._repo, "record_export"):
-            self._repo.record_export("PDF", str(out), filter_desc)
+            self._repo.record_export("PDF (DB v1.2)", str(out), filter_desc)
         self.status_label.setText(f"✔  Exported PDF report to {out}")
+        self.status_label.setVisible(True)
         self.refresh()
         self.report_exported.emit("PDF", str(out))
         return out
@@ -283,10 +594,13 @@ class ReportsPage(ScrollPage):
             records=self._filtered_records,
             summaries=self._filtered_summaries,
             output_path=output_path,
+            snapshot=self._snapshot,
+            filter_description=filter_desc,
         )
         if hasattr(self._repo, "record_export"):
-            self._repo.record_export("Excel (.xlsx)", str(out), filter_desc)
+            self._repo.record_export("Excel (.xlsx, DB v1.2)", str(out), filter_desc)
         self.status_label.setText(f"✔  Exported Excel report to {out}")
+        self.status_label.setVisible(True)
         self.refresh()
         self.report_exported.emit("EXCEL", str(out))
         return out
@@ -320,4 +634,3 @@ class ReportsPage(ScrollPage):
     def showEvent(self, event) -> None:  # noqa: N802
         self.refresh()
         super().showEvent(event)
-

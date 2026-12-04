@@ -68,12 +68,12 @@ QToolTip {
 }
 
 #Navigation::item {
-    height: 44px;
+    height: 42px;
     border-radius: 8px;
-    color: #D5E1F2;
+    color: #CBD5E1;
     font-size: 14px;
     font-weight: 500;
-    padding-left: 16px;
+    padding-left: 18px;
     margin-bottom: 4px;
 }
 
@@ -90,14 +90,20 @@ QToolTip {
 }
 
 #Navigation::item:disabled {
-    height: 30px;
-    color: #8EA3C2;
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 1.4px;
-    padding-left: 8px;
-    margin-bottom: 0px;
+    height: 36px;
+    color: #FFFFFF;
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: 0.8px;
+    padding-left: 4px;
+    padding-bottom: 4px;
+    margin-bottom: 2px;
     background-color: transparent;
+}
+
+#Navigation::item:disabled:hover {
+    background-color: transparent;
+    color: #FFFFFF;
 }
 
 #DemoBadge {
@@ -116,6 +122,65 @@ QToolTip {
     color: #A8CCFC;
     border: 1px solid #2F4F82;
     padding: 10px 16px;
+}
+
+#SidebarAccountButton {
+    background-color: #1D355E;
+    border: 1px solid #2F4F82;
+    border-radius: 10px;
+    text-align: left;
+}
+#SidebarAccountButton:hover {
+    background-color: #254375;
+    border: 1px solid #4A73B3;
+}
+#SidebarAccountButton:pressed {
+    background-color: #1A2F54;
+    border: 1px solid #60A5FA;
+}
+#Sidebar #SidebarAccountAvatar {
+    background-color: #EA580C;
+    color: #FFFFFF;
+    font-size: 12px;
+    font-weight: 800;
+    border-radius: 17px;
+}
+#Sidebar #SidebarAccountTitle {
+    color: #FFFFFF;
+    font-size: 13px;
+    font-weight: 700;
+    background-color: transparent;
+}
+#Sidebar #SidebarAccountUser {
+    color: #A8CCFC;
+    font-size: 11px;
+    font-weight: 500;
+    background-color: transparent;
+}
+#Sidebar #SidebarAccountChevron {
+    color: #93C5FD;
+    font-size: 13px;
+    font-weight: 700;
+    background-color: transparent;
+}
+
+QMenu#AccountMenu {
+    background-color: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    border-radius: 8px;
+    padding: 6px;
+    color: #0F172A;
+}
+QMenu#AccountMenu::item {
+    padding: 9px 14px;
+    border-radius: 6px;
+    color: #DC2626;
+    font-size: 13px;
+    font-weight: 600;
+}
+QMenu#AccountMenu::item:selected {
+    background-color: #FEF2F2;
+    color: #B91C1C;
 }
 
 /* ====================================================
@@ -164,6 +229,31 @@ QToolTip {
     border: 1px solid #E2E8F0;
     padding: 7px 18px;
     border-radius: 16px;
+}
+
+#NotificationButton {
+    background-color: #F8FAFC;
+    border: 1px solid #E2E8F0;
+    border-radius: 8px;
+    padding: 0px;
+}
+#NotificationButton:hover {
+    background-color: #EFF6FF;
+    border: 1px solid #93C5FD;
+}
+#NotificationButton:pressed {
+    background-color: #DBEAFE;
+}
+
+#LocationTimeLabel,
+#DateLabel {
+    font-size: 13px;
+    font-weight: 600;
+    color: #334155;
+    background-color: #F8FAFC;
+    border: 1px solid #E2E8F0;
+    border-radius: 8px;
+    padding: 7px 12px;
 }
 
 #RoleBadge {
@@ -343,6 +433,12 @@ QToolTip {
     font-weight: 600;
     color: #334155;
     min-width: 148px;
+}
+
+#InlineFormLabel {
+    font-size: 14px;
+    font-weight: 600;
+    color: #334155;
 }
 
 #FormField,
@@ -1040,4 +1136,240 @@ QScrollBar::sub-page:horizontal {
     padding: 8px 12px;
     font-size: 13px;
     font-weight: 600;
+}
+
+/* Clickable side pills (Top / Left / Right / Bottom / Inner) */
+#CoveragePill:hover { border: 1px solid #2563EB; color: #1D4ED8; }
+#CoveragePill[active="true"] {
+    background-color: #DBEAFE;
+    color: #1D4ED8;
+    border: 2px solid #2563EB;
+}
+
+/* ====================================================
+   ORDER INTAKE PAGE (Order-first workflow)
+   ==================================================== */
+#IntakeSearchLabel, #IntakeQrLabel {
+    font-size: 15px;
+    font-weight: 700;
+    color: #0F172A;
+}
+#IntakeVertSep {
+    background-color: #CBD5E1;
+    max-width: 1px;
+    min-width: 1px;
+    border: none;
+}
+#OrderCubeBadge {
+    background-color: #EFF6FF;
+    border: 1px solid #DBEAFE;
+    border-radius: 12px;
+}
+#OrderHeadingTitle {
+    font-size: 22px;
+    font-weight: 800;
+    color: #0F172A;
+}
+#OrderSubMeta {
+    font-size: 14px;
+    font-weight: 500;
+    color: #64748B;
+}
+#OrderLotSummary {
+    font-size: 17px;
+    font-weight: 800;
+    color: #0F172A;
+}
+#OrderDetailsDrawer {
+    background-color: #F8FAFC;
+    border: 1px solid #E2E8F0;
+    border-radius: 10px;
+}
+#BoxQrScanBar {
+    background-color: #EFF6FF;
+    border: 1px solid #DBEAFE;
+    border-radius: 12px;
+}
+#BoxQrScanInput {
+    background-color: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    border-radius: 8px;
+    color: #0F172A;
+    font-size: 14px;
+    font-weight: 500;
+    padding: 9px 14px;
+}
+#BoxQrScanInput:focus {
+    border: 1.5px solid #2563EB;
+}
+#BoxListContainer {
+    background-color: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-radius: 10px;
+}
+#BoxListHeader {
+    background-color: #F8FAFC;
+    border-bottom: 1px solid #E2E8F0;
+    border-top-left-radius: 9px;
+    border-top-right-radius: 9px;
+}
+#BoxColHeader {
+    font-size: 13px;
+    font-weight: 700;
+    color: #334155;
+}
+#BoxRowFrame {
+    background-color: transparent;
+    border-bottom: 1px solid #F1F5F9;
+}
+#BoxRowFrame[active="true"] {
+    background-color: #EFF6FF;
+    border-bottom: 1px solid #DBEAFE;
+}
+#BoxCodeText {
+    font-size: 15px;
+    font-weight: 800;
+    color: #0F172A;
+}
+#BoxChevron {
+    font-size: 15px;
+    font-weight: 700;
+    color: #475569;
+}
+#BoxStatusPill {
+    font-size: 12px;
+    font-weight: 700;
+    padding: 5px 14px;
+    border-radius: 13px;
+}
+#BoxStatusPill[state="in_progress"] {
+    background-color: #DBEAFE;
+    color: #1D4ED8;
+}
+#BoxStatusPill[state="uninspected"] {
+    background-color: #F1F5F9;
+    color: #475569;
+}
+#BoxStatusPill[state="passed"] {
+    background-color: #DCFCE7;
+    color: #15803D;
+}
+#BoxStatusPill[state="failed"] {
+    background-color: #FEE2E2;
+    color: #B91C1C;
+}
+#BoxStatusPill[state="pending"] {
+    background-color: #FEF3C7;
+    color: #B45309;
+}
+#BoxStatusPill[state="reinspect"] {
+    background-color: #EDE9FE;
+    color: #6D28D9;
+}
+#BoxSubCard {
+    background-color: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-radius: 8px;
+}
+#BoxSubKey {
+    font-size: 13px;
+    font-weight: 500;
+    color: #64748B;
+}
+#BoxSubVal {
+    font-size: 13px;
+    font-weight: 700;
+    color: #0F172A;
+}
+#ShowMoreBoxesButton {
+    background: transparent;
+    border: none;
+    color: #334155;
+    font-size: 14px;
+    font-weight: 600;
+    padding: 6px 14px;
+}
+#ShowMoreBoxesButton:hover {
+    color: #2563EB;
+}
+#BoxRowFrame[selected="true"] {
+    background-color: #F0F9FF;
+}
+#BoxScannedPill {
+    font-size: 11px;
+    font-weight: 700;
+    color: #0369A1;
+    background-color: #E0F2FE;
+    border: 1px solid #7DD3FC;
+    border-radius: 10px;
+    padding: 2px 8px;
+}
+#HeadSmartPopup {
+    background-color: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    border-radius: 10px;
+}
+#HeadSmartHeader {
+    font-size: 11px;
+    font-weight: 700;
+    color: #64748B;
+    background-color: #F8FAFC;
+    border-bottom: 1px solid #E2E8F0;
+    border-top-left-radius: 9px;
+    border-top-right-radius: 9px;
+    padding: 6px 12px;
+}
+#HeadSmartRow {
+    background-color: transparent;
+    border: none;
+    border-bottom: 1px solid #F1F5F9;
+}
+#HeadSmartRow[selected="true"], #HeadSmartRow:hover {
+    background-color: #EFF6FF;
+}
+#HeadSmartCode {
+    font-size: 14px;
+    font-weight: 800;
+    color: #1D4ED8;
+}
+#HeadSmartMeta {
+    font-size: 13px;
+    font-weight: 500;
+    color: #475569;
+}
+#HeadSmartBoxesBadge {
+    font-size: 12px;
+    font-weight: 700;
+    color: #334155;
+    background-color: #F1F5F9;
+    border-radius: 8px;
+    padding: 2px 8px;
+}
+
+/* ====================================================
+   TRENDS, PROGRESS & QUALITY ANALYTICS CHARTS (3.5.5.2)
+   ==================================================== */
+#ChartPillGroup {
+    background-color: #F1F5F9;
+    border: 1px solid #E2E8F0;
+    border-radius: 8px;
+}
+#ChartPillButton {
+    background-color: transparent;
+    color: #475569;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 3px 10px;
+    min-height: 20px;
+}
+#ChartPillButton:hover {
+    color: #0F172A;
+    background-color: #E2E8F0;
+}
+#ChartPillButton[active="true"] {
+    background-color: #FFFFFF;
+    color: #2563EB;
+    border: 1px solid #CBD5E1;
 }
