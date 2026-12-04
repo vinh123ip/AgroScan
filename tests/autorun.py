@@ -728,7 +728,7 @@ class AutorunController(QObject):
         if intake is None:
             return
         self._type_into(intake.scan_field, "8934567890123", start_ms=1_600, char_ms=50)
-        self._later(3_400, intake._on_scan_return_pressed)
+        self._later(3_400, intake._on_box_qr_scanned)
 
     def _act_07_qr_dialog_and_scan(self) -> None:
         if self.main_window is None or self.main_window.box_intake_page is None:
@@ -771,12 +771,13 @@ class AutorunController(QObject):
         scroll = intake.findChild(QScrollArea, "PageScrollArea")
         self._later(
             2_000,
-            lambda: intake.notes_field.setPlainText(
-                "Intact outer carton, top layer dry — standard random sample inspection."
-            ),
+            lambda: None if intake._details_open else intake._toggle_order_details(),
         )
         self._later(5_200, lambda: self._smooth_scroll(scroll, 1.0, 900))
-        self._later(10_200, intake._on_start)
+        self._later(
+            10_200,
+            lambda: intake._request_start_box(intake.current_box_code) if intake.current_box_code else None,
+        )
 
     def _act_09_live_capture_evidence(self) -> None:
         if self.main_window is None or self.main_window.live_inspection_page is None:
