@@ -25,6 +25,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -57,6 +58,7 @@ from agroscan.services.yolo_engine import (
     draw_detections_on_qimage,
     resolve_model_path,
 )
+from agroscan.ui.components.evidence_viewer_dialog import CaptureSaveDialog
 from agroscan.ui.pages.live_inspection_page import LiveInspectionPage
 from agroscan.ui.theme import apply_theme
 from scripts.export_yolo_onnx import export_baseline_models
@@ -231,7 +233,10 @@ class TestYoloEngineAndLiveIntegrationT13T14(unittest.TestCase):
         self.assertIsNotNone(raw_before)
         raw_sha256 = compute_sha256(encode_qimage_bytes(raw_before))
 
-        self.page._on_capture()
+        with patch.object(
+            CaptureSaveDialog, "exec", return_value=int(CaptureSaveDialog.DialogCode.Accepted)
+        ):
+            self.page._on_capture()
         record = self.page.finalize()
         self.assertIsNotNone(record)
         self.assertEqual(len(record.evidence), 1)

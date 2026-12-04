@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import QApplication
 from agroscan.models.inspection_models import AiRecommendation, BoxCode
 from agroscan.services.app_settings import AppSettings
 from agroscan.services.mock_repository import MockRepository
+from agroscan.ui.components.evidence_viewer_dialog import CaptureSaveDialog
 from agroscan.ui.pages.live_inspection_page import LiveInspectionPage
 from agroscan.ui.theme import apply_theme
 
@@ -70,23 +72,24 @@ class TestSimulationFeed(unittest.TestCase):
         self.assertTrue(self.page.btn_capture.isEnabled())
 
         # Test preset switching
-        # 1. Fresh
-        self.page.sim_sample_combo.setCurrentIndex(0)
-        self.page._on_capture()
-        self.assertEqual(len(self.page.captured_images), 1)
-        self.assertIsNotNone(self.page._detection)
-        record_fresh = self.page.finalize()
-        self.assertIsNotNone(record_fresh)
-        self.assertEqual(record_fresh.assessment.recommendation, AiRecommendation.PASS)
+        with patch.object(CaptureSaveDialog, "exec", return_value=int(CaptureSaveDialog.DialogCode.Accepted)):
+            # 1. Fresh
+            self.page.sim_sample_combo.setCurrentIndex(0)
+            self.page._on_capture()
+            self.assertEqual(len(self.page.captured_images), 1)
+            self.assertIsNotNone(self.page._detection)
+            record_fresh = self.page.finalize()
+            self.assertIsNotNone(record_fresh)
+            self.assertEqual(record_fresh.assessment.recommendation, AiRecommendation.PASS)
 
-        # 2. Rotten
-        self.page.sim_sample_combo.setCurrentIndex(2)  # Rotten
-        self.page._on_capture()
-        self.assertEqual(len(self.page.captured_images), 2)
-        record_rotten = self.page.finalize()
-        self.assertIsNotNone(record_rotten)
-        self.assertEqual(record_rotten.assessment.recommendation, AiRecommendation.FAIL)
-        self.assertTrue(any("rotten" in r.lower() for r in record_rotten.assessment.reasons))
+            # 2. Rotten
+            self.page.sim_sample_combo.setCurrentIndex(2)  # Rotten
+            self.page._on_capture()
+            self.assertEqual(len(self.page.captured_images), 2)
+            record_rotten = self.page.finalize()
+            self.assertIsNotNone(record_rotten)
+            self.assertEqual(record_rotten.assessment.recommendation, AiRecommendation.FAIL)
+            self.assertTrue(any("rotten" in r.lower() for r in record_rotten.assessment.reasons))
 
     def test_fallback_button_from_no_camera_panel(self) -> None:
         # Simulate no camera state

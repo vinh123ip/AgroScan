@@ -366,7 +366,7 @@ def summarize_batches(
                 counts[u.label] = counts.get(u.label, 0) + 1
             total_obj = len(c_ev.units)
             mean_conf = sum(u.confidence for u in c_ev.units) / total_obj
-            sim_flag = bool(c_ev.demo_image or not c_ev.model_file)
+            sim_flag = not bool(c_ev.model_file)
             defect_avail = bool(c_ev.defect_classification_available)
         elif c_ev.fallback_detection is not None:
             counts = dict(c_ev.fallback_detection.class_counts)

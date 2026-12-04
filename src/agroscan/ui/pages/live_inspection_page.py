@@ -2236,6 +2236,16 @@ class LiveInspectionPage(QWidget):
         self._imported_feed_active = False
         self._reset_frame_history()
         self.sim_controls_widget.setVisible(self._is_sim_mode)
+        if self._session is not None:
+            if (
+                self._is_sim_mode
+                and not self._yolo_engine.is_loaded
+                and self._khang_load_error is None
+                and self._model_assignment_error(demo=True) is None
+            ):
+                self._yolo_engine.load_for_product(self._session.product)
+            elif not self._is_sim_mode and self._use_khang_detector():
+                self._yolo_engine.unload()
         self._sync_realtime_classes()
         if self._session is not None and self.isVisible():
             self._start_camera()

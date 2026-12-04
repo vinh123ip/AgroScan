@@ -64,6 +64,7 @@ from agroscan.services.yolo_engine import (
     YoloInferenceThread,
     draw_detections_on_qimage,
 )
+from agroscan.ui.components.evidence_viewer_dialog import CaptureSaveDialog, ImportPreviewDialog
 from agroscan.ui.pages.live_inspection_page import LiveInspectionPage
 from agroscan.ui.theme import apply_theme
 import server.qwen_service as qwen_srv
@@ -582,8 +583,13 @@ class TestKhangRealAppleAndLiveInspection(unittest.TestCase):
         self.assertFalse(page.apple_preset_combo.isHidden())
         self.assertEqual(page.apple_preset_combo.currentData(), "open_box")
 
-        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(img_path), "")):
+        with (
+            patch.object(QFileDialog, "getOpenFileName", return_value=(str(img_path), "")),
+            patch.object(ImportPreviewDialog, "exec", return_value=int(ImportPreviewDialog.DialogCode.Accepted)),
+            patch.object(CaptureSaveDialog, "exec", return_value=int(CaptureSaveDialog.DialogCode.Accepted)),
+        ):
             page.btn_import.click()
+            page._on_capture()
 
         record = page.finalize()
         self.assertIsNotNone(record)

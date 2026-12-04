@@ -105,7 +105,8 @@ class TestChecklist1LoginAndSessionState(unittest.TestCase):
         admin_win = MainWindow(admin, self.auth, self.repo, self.settings)
         self.assertIsNotNone(admin_win.page(PageKey.CATALOG))
         self.assertIsInstance(admin_win.page(PageKey.CATALOG), CatalogPage)
-        self.assertEqual(admin_win.role_badge.property("role"), "admin")
+        self.assertEqual(admin_win.account_button.user_label.text(), "admin")
+        self.assertEqual(admin_win.user.role, Role.ADMIN)
         admin_win.shutdown()
         admin_win.deleteLater()
 
@@ -238,14 +239,17 @@ class TestChecklist3QrScannerAndOrderLookup(unittest.TestCase):
         self.assertFalse(intake.load_code("INVALID-CODE"))
         self.assertFalse(intake.error_label.isHidden())
 
-        self.assertTrue(intake.load_code("AGS:DH00121-01/10"))
-        self.assertFalse(intake.reinspect_label.isHidden())
+        self.assertTrue(intake.load_code("AGS:DH00121-02/10"))
+        assert intake.current_order is not None and intake.current_box_code is not None
+        state_key, _sid, has_hist, _can_start = intake._box_state_info(
+            intake.current_order, intake.current_box_code
+        )
+        self.assertTrue(has_hist)
+        self.assertEqual(state_key, "reinspect")
 
-        intake.order_combo.setCurrentIndex(3)  # DH00124
-        intake.box_spin.setValue(2)
-        intake._on_lookup()
-        self.assertEqual(intake.scan_field.text(), "AGS:DH00124-02/08")
-        intake._on_start()
+        self.assertTrue(intake.lookup_by_order_code("DH00124", box_number=2))
+        self.assertEqual(intake.current_box_code, BoxCode("DH00124", 2, 8))
+        intake._request_start_box(intake.current_box_code)
 
         live = self.win.live_inspection_page
         assert live is not None

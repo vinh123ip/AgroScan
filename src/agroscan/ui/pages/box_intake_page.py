@@ -109,7 +109,7 @@ def classify_intake_error(raw_text: str, exc_message: str) -> tuple[str, str]:
             f"Retail EAN/GTIN barcode '{cleaned}' detected. Scan the AgroScan box QR label "
             "(AGS:<ORDER>-<BOX>/<TOTAL>) attached to the crate.",
         )
-    if _BARE_BOX_RE.match(cleaned.upper()):
+    if not cleaned.upper().startswith("AGS:") and _BARE_BOX_RE.match(cleaned.upper()):
         return (
             "ERR_MISSING_PREFIX",
             f"Missing 'AGS:' prefix. Expected 'AGS:{cleaned.upper()}'.",
@@ -1188,6 +1188,9 @@ class BoxIntakePage(ScrollPage):
         return True
 
     def lookup_by_order_code(self, order_code_text: str, box_number: Optional[int] = None) -> bool:
+        cleaned = _strip_invisible(order_code_text)
+        if not cleaned.upper().startswith("AGS:") and _BARE_BOX_RE.match(cleaned.upper()):
+            return self.load_code(f"AGS:{cleaned.upper()}", auto_open_session=False)
         ok = self.load_order(order_code_text)
         if ok and box_number is not None and self._order is not None:
             if 1 <= box_number <= self._order.total_boxes:

@@ -51,7 +51,11 @@ from agroscan.services.mock_repository import MockRepository
 from agroscan.services.postgres_auth import PostgresAuthService
 from agroscan.services.postgres_repository import PostgresRepository
 from agroscan.ui.components.evidence_strip import EvidenceStrip
-from agroscan.ui.components.evidence_viewer_dialog import EvidenceViewerDialog
+from agroscan.ui.components.evidence_viewer_dialog import (
+    CaptureSaveDialog,
+    EvidenceDetailsDialog,
+    EvidenceViewerDialog,
+)
 from agroscan.ui.main_window import MainWindow
 from agroscan.ui.navigation import PageKey
 from agroscan.ui.pages.review_queue_page import ReviewQueuePage
@@ -175,13 +179,16 @@ class _FlowMixin:
         result_page = window.assessment_result_page
 
         intake.load_code(code)
-        intake.btn_start.click()
+        intake._request_start_box(intake.current_box_code)
         self.assertIsNotNone(live.session)
         self.created_session_ids.append(live.session.session_id)
 
         live.feed_mode_combo.setCurrentIndex(1)
         live.sim_sample_combo.setCurrentIndex(sim_index)
-        live._on_capture()
+        with mock.patch.object(
+            CaptureSaveDialog, "exec", return_value=int(CaptureSaveDialog.DialogCode.Accepted)
+        ):
+            live._on_capture()
         live._on_finish()
         self.assertEqual(window.current_page, PageKey.ASSESSMENT_RESULT)
         record = window._assessment_record
@@ -238,8 +245,11 @@ class _FlowMixin:
             dialog = EvidenceViewerDialog(selected.evidence[0], None, parent=page)
             self.assertTrue(dialog.has_image)
             self.assertEqual(dialog.integrity_state, "verified")
-            self.assertIn("verified", dialog.integrity_label.text().lower())
             dialog.deleteLater()
+
+            details_dialog = EvidenceDetailsDialog([selected.evidence[0]], parent=page)
+            self.assertIn("verified", details_dialog.integrity_label.text().lower())
+            details_dialog.deleteLater()
 
             page.notes_field.setPlainText("Rotten fruit visible in evidence image.")
             page._on_decide(ReviewerDecision.FAIL)
@@ -317,14 +327,17 @@ class TestFlowWithPostgresRepository(_FlowMixin, unittest.TestCase):
                 result_page = window.assessment_result_page
 
                 self.assertTrue(intake.load_code("AGS:DEMO-V12-04-02/03"))
-                intake.btn_start.click()
+                intake._request_start_box(intake.current_box_code)
                 self.assertIsNotNone(live.session)
                 self.created_session_ids.append(live.session.session_id)
 
                 live.feed_mode_combo.setCurrentIndex(1)
                 live.sim_sample_combo.setCurrentIndex(2)
                 self.assertTrue(live._yolo_engine.load_model("fruit_defect.onnx"))
-                live._on_capture()
+                with mock.patch.object(
+                    CaptureSaveDialog, "exec", return_value=int(CaptureSaveDialog.DialogCode.Accepted)
+                ):
+                    live._on_capture()
                 live._on_finish()
                 self.assertEqual(window.current_page, PageKey.ASSESSMENT_RESULT)
                 record = window._assessment_record
@@ -395,13 +408,14 @@ class TestEvidenceViewerT24(unittest.TestCase):
         dialog.actual_size()
         self.assertEqual(dialog.zoom, 1.0)
         self.assertFalse(dialog.is_fit)
-        dialog.btn_zoom_in.click()
+        self.assertEqual(dialog.zoom_label.text(), "100%")
+        dialog.zoom_by(1.25)
         self.assertAlmostEqual(dialog.zoom, 1.25)
-        dialog.btn_zoom_out.click()
-        dialog.btn_zoom_out.click()
+        self.assertEqual(dialog.zoom_label.text(), "125%")
+        dialog.zoom_by(0.8 / 1.25)
         self.assertAlmostEqual(dialog.zoom, 0.8)
-        self.assertEqual(dialog.image_label.pixmap().width(), int(640 * 0.8))
-        dialog.btn_fit.click()
+        self.assertEqual(dialog.zoom_label.text(), "80%")
+        dialog.fit_to_window()
         self.assertTrue(dialog.is_fit)
         dialog.deleteLater()
 

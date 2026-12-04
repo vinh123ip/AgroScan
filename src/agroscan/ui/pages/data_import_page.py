@@ -178,7 +178,6 @@ class DataImportPage(ScrollPage):
         btn_row.addWidget(self.btn_template_csv)
         btn_row.addWidget(self.btn_template_xlsx)
         btn_row.addWidget(self.btn_load_file)
-        btn_row.addWidget(self.btn_clear)
         btn_row.addStretch()
         action_card.body.addLayout(btn_row)
 
@@ -198,6 +197,7 @@ class DataImportPage(ScrollPage):
         self.status_label.setMinimumWidth(0)
         status_row.addWidget(self.status_badge, alignment=Qt.AlignmentFlag.AlignTop)
         status_row.addWidget(self.status_label, stretch=1)
+        status_row.addWidget(self.btn_clear, alignment=Qt.AlignmentFlag.AlignTop)
         status_row.addWidget(self.btn_commit, alignment=Qt.AlignmentFlag.AlignTop)
         action_card.body.addLayout(status_row)
         self.body.addWidget(action_card)

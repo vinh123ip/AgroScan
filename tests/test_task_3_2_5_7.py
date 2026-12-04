@@ -151,14 +151,13 @@ class TestLoginAndBearerSessionToken(unittest.TestCase):
 
         # MainWindow expiry handling forces logout and revokes token
         win = MainWindow(session.user, self.auth, self.repo, self.settings, auth_session=session)
-        self.assertEqual(win.session_badge.property("state"), "active")
+        self.assertTrue(win.verify_auth_session(now=t0 + timedelta(seconds=300)))
         expired_notices: list[str] = []
         logged_out: list[bool] = []
         win.session_expired.connect(expired_notices.append)
         win.logout_requested.connect(lambda: logged_out.append(True))
 
         self.assertFalse(win.verify_auth_session(now=t0 + timedelta(seconds=601)))
-        self.assertEqual(win.session_badge.property("state"), "expired")
         self.assertEqual(len(expired_notices), 1)
         self.assertEqual(logged_out, [True])
         self.assertIsNone(self.auth.validate_token(session.token, now=t0 + timedelta(seconds=10)))
@@ -195,7 +194,9 @@ class TestCatalogSearchConflictAndLiveSync(unittest.TestCase):
 
         # Load Banana box on Intake first
         self.assertTrue(intake.load_code("AGS:DH00123-02/10"))
-        self.assertEqual(intake.criteria_table.item(0, 1).text(), "10.0%")
+        if not intake._details_open:
+            intake._toggle_order_details()
+        self.assertIn("10.0%", intake.details_rules_label.text())
 
         # Navigate to Catalog, test live search filter
         self.assertTrue(self.win.navigate_to(PageKey.CATALOG))
@@ -228,7 +229,7 @@ class TestCatalogSearchConflictAndLiveSync(unittest.TestCase):
         self.assertFalse(catalog.is_dirty)
 
         # BoxIntakePage automatically reflects 6.5% for the loaded Banana box
-        self.assertEqual(intake.criteria_table.item(0, 1).text(), "6.5%")
+        self.assertIn("6.5%", intake.details_rules_label.text())
 
 
 class TestQrEncoderScannerLookupAndDisplay(unittest.TestCase):
@@ -308,8 +309,6 @@ class TestQrEncoderScannerLookupAndDisplay(unittest.TestCase):
             self.assertFalse(intake.load_code(bad_input), f"Expected failure for {bad_input!r}")
             self.assertEqual(intake.last_error_code, expected_code)
             self.assertFalse(intake.error_label.isHidden())
-            self.assertTrue(intake.info_card.isHidden())
-            self.assertTrue(intake.criteria_card.isHidden())
 
         # Manual lookup accepts a smudged box label missing the AGS: prefix
         self.assertTrue(intake.lookup_by_order_code("dh00123-03/10"))
@@ -321,24 +320,25 @@ class TestQrEncoderScannerLookupAndDisplay(unittest.TestCase):
 
         # Manual lookup by valid order code (lowercase + spaces handled)
         self.assertTrue(intake.lookup_by_order_code("  dh00124  ", box_number=3))
-        self.assertEqual(intake.scan_field.text(), "AGS:DH00124-03/08")
-        self.assertFalse(intake.info_card.isHidden())
-        self.assertFalse(intake.criteria_card.isHidden())
+        self.assertEqual(intake.current_box_code, BoxCode("DH00124", 3, 8))
+        self.assertFalse(intake.order_card.isHidden())
+        if not intake._details_open:
+            intake._toggle_order_details()
+        self.assertFalse(intake.details_drawer.isHidden())
 
-        fields_map = _grid_texts(intake.info_grid)
-        self.assertEqual(fields_map["ORDER"], "DH00124")
-        self.assertIn("8 boxes", fields_map["LOT SIZE"])
-        self.assertIn("180 units", fields_map["LOT SIZE"])
-        self.assertEqual(fields_map["DECLARED CATEGORY"], "Fruit")
-        self.assertIn("Mango", fields_map["DECLARED PRODUCT"])
-        self.assertEqual(fields_map["YOLO MODEL"], "mango_defect.onnx")
+        self.assertIn("DH00124", intake.order_heading_label.text())
+        self.assertIn("8", intake.order_lot_summary_label.text())
+        self.assertIn("180", intake.order_lot_summary_label.text())
+        fields_map = _grid_texts(intake.details_grid)
+        self.assertEqual(fields_map["CATEGORY"], "Fruit")
+        self.assertIn("Mango", fields_map["PRODUCT"])
 
-        # Criteria table shows Mango's bruised (12.0%) and rotten (Critical) rules
-        self.assertEqual(intake.criteria_table.rowCount(), 2)
-        self.assertEqual(intake.criteria_table.item(0, 0).text(), "bruised")
-        self.assertEqual(intake.criteria_table.item(0, 1).text(), "12.0%")
-        self.assertEqual(intake.criteria_table.item(1, 0).text(), "rotten")
-        self.assertIn("Critical", intake.criteria_table.item(1, 2).text())
+        # Rules summary shows Mango's bruised (12.0%) and rotten (critical) rules
+        rules_txt = intake.details_rules_label.text()
+        self.assertIn("bruised", rules_txt.lower())
+        self.assertIn("12.0%", rules_txt)
+        self.assertIn("rotten", rules_txt.lower())
+        self.assertIn("critical", rules_txt.lower())
 
     def test_scanner_debounce_qr_dialog_simulation_and_duplicate_session_guard(self) -> None:
         intake = self.win.box_intake_page
@@ -355,21 +355,25 @@ class TestQrEncoderScannerLookupAndDisplay(unittest.TestCase):
         # Hardware scanner double-trigger within 350 ms is debounced
         intake.scan_field.setText("AGS:DH00124-02/08")
         with patch("agroscan.ui.pages.box_intake_page.time.monotonic", side_effect=[100.0, 100.12, 101.0]):
-            intake._on_scan_return_pressed()  # t = 100.00s -> accepted
-            intake._on_scan_return_pressed()  # t = 100.12s -> bounce suppressed!
+            intake._on_box_qr_scanned()  # t = 100.00s -> accepted
+            intake._on_box_qr_scanned()  # t = 100.12s -> bounce suppressed!
             self.assertEqual(intake.suppressed_scan_bounces, 1)
-            intake._on_scan_return_pressed()  # t = 101.00s -> accepted (> 350ms)
+            intake._on_box_qr_scanned()  # t = 101.00s -> accepted (> 350ms)
             self.assertEqual(intake.suppressed_scan_bounces, 1)
 
         # Open session for DH00124-02/08, then return to Box Intake and scan SAME box -> D-021 guard!
-        intake._on_start()
+        assert intake.current_box_code is not None
+        intake._request_start_box(intake.current_box_code)
         self.assertEqual(self.win.current_page, PageKey.LIVE_INSPECTION)
         self.assertTrue(self.win.navigate_to(PageKey.BOX_INTAKE))
-        self.assertFalse(intake.resume_banner.isHidden())
 
         self.assertTrue(intake.load_code("AGS:DH00124-02/08"))
-        self.assertFalse(intake.active_box_label.isHidden())
-        self.assertFalse(intake.btn_start.isEnabled())
+        assert intake.current_order is not None and intake.current_box_code is not None
+        state_key, _sid, _hist, can_start = intake._box_state_info(
+            intake.current_order, intake.current_box_code
+        )
+        self.assertEqual(state_key, "in_progress")
+        self.assertFalse(can_start)
 
 
 if __name__ == "__main__":

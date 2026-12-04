@@ -384,7 +384,9 @@ class EvidenceViewerDialog(_BackdropDialogBase):
         self._canvas.reset_initial_view()
 
     def actual_size(self) -> None:
+        self._canvas._fit_mode = False
         self._canvas.set_zoom(1.0)
+        self._update_zoom_badge()
 
     def zoom_by(self, factor: float) -> None:
         self._canvas.set_zoom(self._canvas.zoom * factor)

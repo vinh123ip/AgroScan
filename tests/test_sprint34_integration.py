@@ -24,6 +24,7 @@ from agroscan.services.i18n import set_language
 from agroscan.services.mock_auth import MockAuthService
 from agroscan.services.mock_repository import MockRepository
 from agroscan.services.pdf_report_service import export_report_excel
+from agroscan.ui.components.evidence_viewer_dialog import CaptureSaveDialog, ImportPreviewDialog
 from agroscan.ui.main_window import MainWindow
 from agroscan.ui.navigation import PageKey
 from agroscan.ui.pages.inspection_history_page import InspectionHistoryPage
@@ -58,8 +59,13 @@ class Sprint34Integration(unittest.TestCase):
         image.fill(0xff00aa00)
         source = Path(self.tmp.name) / "test.jpg"
         self.assertTrue(image.save(str(source), "JPEG"))
-        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(source), "")):
+        with (
+            patch.object(QFileDialog, "getOpenFileName", return_value=(str(source), "")),
+            patch.object(ImportPreviewDialog, "exec", return_value=int(ImportPreviewDialog.DialogCode.Accepted)),
+            patch.object(CaptureSaveDialog, "exec", return_value=int(CaptureSaveDialog.DialogCode.Accepted)),
+        ):
             live.btn_import.click()
+            live._on_capture()
         record = live.finalize()
         evidence, = record.evidence
         expected = source.read_bytes()
@@ -72,7 +78,7 @@ class Sprint34Integration(unittest.TestCase):
         self.assertEqual(window.current_page, PageKey.LIVE_INSPECTION)
         self.assertEqual(live.finalize().session_id, record.session_id)
         self.assertEqual(live.finalize().evidence, [evidence])
-        self.assertEqual(live.btn_import.text(), "Nhập ảnh gốc")
+        self.assertEqual(live.btn_import.text(), "Nhập ảnh")
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
             self.assertFalse(window._submit_record(record))
         self.assertIsNotNone(live.session)
@@ -99,8 +105,8 @@ class Sprint34Integration(unittest.TestCase):
         export = export_report_excel([reviewed], [], Path(self.tmp.name) / "report.xlsx")
         book = load_workbook(export, read_only=True)
         try:
-            rows = list(book["Inspection Sessions"].values)
-            self.assertEqual(rows[1][13], reviewed.review.decision.value)
+            rows = list(book["Inspection Attempts"].values)
+            self.assertEqual(rows[1][20], reviewed.review.decision.value)
         finally:
             book.close()
 
