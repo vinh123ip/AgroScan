@@ -295,12 +295,14 @@ class MockRepository:
 
     def _ensure_record_metadata(self, record: InspectionRecord) -> None:
         session = record.session
+        account = next((u for u in self.users if u.username == session.inspector), None)
+        actor_role = account.role.value if account is not None else "Inspector"
         if not record.audit_trail:
             record.audit_trail.append(
                 AuditEvent(
                     action="Session Created",
                     actor=session.inspector,
-                    role="Inspector",
+                    role=actor_role,
                     timestamp=session.started_at,
                     details=f"Box {session.box_code.text} at {session.station}",
                 )
@@ -311,7 +313,7 @@ class MockRepository:
                     AuditEvent(
                         action="Evidence Captured",
                         actor=session.inspector,
-                        role="Inspector",
+                        role=actor_role,
                         timestamp=record.evidence[-1].captured_at,
                         details=f"{len(record.evidence)} image(s) [{zones}] · coverage {record.coverage.percentage:.0f}%",
                     )
@@ -321,7 +323,7 @@ class MockRepository:
                     AuditEvent(
                         action="Deep Analysis (Qwen-VL)",
                         actor=session.inspector,
-                        role="Inspector",
+                        role=actor_role,
                         timestamp=record.deep_analysis.analyzed_at,
                         details=f"Model {record.deep_analysis.model} ({record.deep_analysis.status.value})",
                     )
@@ -330,7 +332,7 @@ class MockRepository:
                 AuditEvent(
                     action="Submitted for Review",
                     actor=session.inspector,
-                    role="Inspector",
+                    role=actor_role,
                     timestamp=record.evidence[-1].captured_at if record.evidence else session.started_at,
                     details=f"AI recommendation: {record.assessment.recommendation.value}",
                 )
@@ -342,7 +344,7 @@ class MockRepository:
             record.attributed_notes.append(
                 AttributedNote(
                     author=session.inspector,
-                    role="Inspector",
+                    role=actor_role,
                     text=session.notes.strip(),
                     created_at=session.started_at,
                     note_id=f"note-{session.session_id}-init",

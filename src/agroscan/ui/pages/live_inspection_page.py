@@ -670,9 +670,6 @@ class LiveInspectionPage(QWidget):
         realtime.body.addWidget(self.cumulative_box_label)
         self.cumulative_breakdown_label = make_hint("—")
         realtime.body.addWidget(self.cumulative_breakdown_label)
-        self.model_label = make_hint("")
-        self.model_label.setVisible(False)
-        realtime.body.addWidget(self.model_label)
         self.operational_model_label = QLabel("")
         self.operational_model_label.setObjectName("WarningNote")
         self.operational_model_label.setWordWrap(True)
@@ -1164,23 +1161,10 @@ class LiveInspectionPage(QWidget):
         if assigned_preset is not None:
             # Never preload a Khang-manifested detector into the baseline engine without SHA-256 verification.
             self._yolo_engine.unload()
-            self.model_label.setText(f"Model: {assigned_model}  (verifying Khang ONNX...)")
         else:
             model_loaded = self._yolo_engine.load_for_product(session.product)
-            if model_loaded:
-                loaded_name = self._yolo_engine.model_path.name if self._yolo_engine.model_path else ""
-                suffix = (
-                    "ONNX Runtime loaded"
-                    if loaded_name == session.product.model_file
-                    else f"generic fallback: {loaded_name}"
-                )
-                self.model_label.setText(f"Model: {session.product.model_file}  ({suffix})")
-            else:
+            if not model_loaded:
                 self._yolo_engine.unload()
-                self.model_label.setText(
-                    f"Model: {session.product.model_file}  (not loaded — simulated counts)"
-                )
-        self.model_label.setVisible(bool(self.model_label.text()))
         self._last_container_check = None
         self.container_advisory_label.clear()
         self.container_advisory_label.setVisible(False)
@@ -1410,27 +1394,20 @@ class LiveInspectionPage(QWidget):
                     is None
                 ):
                     self._yolo_engine.load_for_product(self._session.product)
-                if self._yolo_engine.is_loaded:
-                    loaded_name = self._yolo_engine.model_path.name if self._yolo_engine.model_path else self._session.product.model_file
-                    self.model_label.setText(f"Model: {loaded_name} (ONNX Runtime loaded)")
                 self._sync_realtime_classes()
             self._set_operational_model_warning(self._operational_warning_text())
             self._update_buttons()
             return
         try:
-            meta = self._khang_adapter.load_detector_preset(
+            self._khang_adapter.load_detector_preset(
                 self._khang_apple_engine,
                 preset,
                 product_code=product_code,
-            )
-            self.model_label.setText(
-                f"Model: {meta['model_file']} ({preset} · {meta['image_size']}px ONNX)"
             )
         except Exception as exc:
             self._khang_apple_engine.unload()
             self._yolo_engine.unload()
             self._khang_load_error = str(exc)
-            self.model_label.setText(f"{self._session.product.name} ONNX preset unavailable: {exc}")
         self._sync_realtime_classes()
         self._set_operational_model_warning(self._operational_warning_text())
         self._update_buttons()

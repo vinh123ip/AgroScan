@@ -343,6 +343,7 @@ class _OrderSuggestPopup(QFrame):
         while self._list_layout.count():
             w = self._list_layout.takeAt(0).widget()
             if w is not None:
+                w.hide()
                 w.deleteLater()
 
         if not self._orders:
@@ -529,6 +530,7 @@ class _BoxRowWidget(QFrame):
         session_id_text: str,
         has_history: bool,
         can_start: bool,
+        is_active_session: bool = False,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -590,7 +592,7 @@ class _BoxRowWidget(QFrame):
         act_layout = QHBoxLayout(action_holder)
         act_layout.setContentsMargins(0, 0, 0, 0)
         act_layout.addStretch()
-        if state_key == "in_progress":
+        if state_key == "in_progress" and is_active_session:
             btn_resume = QPushButton(tr("intake.resume_btn"))
             btn_resume.setObjectName("PrimaryButton")
             btn_resume.setFixedHeight(38)
@@ -652,7 +654,9 @@ class BoxIntakePage(ScrollPage):
     """Order-first intake page with Head Smart autocomplete, Quick QR Scan, and QR Demo."""
 
     session_requested = Signal(object, object, str)   # BoxCode, Order, notes
-    resume_requested = Signal()
+    resume_requested = Signal()                       # Row-level resume (direct navigation)
+    continue_inspecting_requested = Signal()          # Top widget button (confirmation dialog)
+    order_context_changed = Signal()                  # Emitted when loaded order changes
     history_requested = Signal(str)                   # BoxCode.text for History lookup
 
     _SCAN_DEBOUNCE_S = 0.35
@@ -691,10 +695,42 @@ class BoxIntakePage(ScrollPage):
     # ------------------------------------------------------------------
 
     def _init_ui(self) -> None:
+        top_header = QHBoxLayout()
+        top_header.setContentsMargins(0, 0, 0, 0)
+        top_header.setSpacing(16)
+
+        title_stack = QVBoxLayout()
+        title_stack.setContentsMargins(0, 0, 0, 0)
+        title_stack.setSpacing(4)
+
+        self.unfinished_session_label = QLabel("")
+        self.unfinished_session_label.setObjectName("IntakeUnfinishedHint")
+        self.unfinished_session_label.setWordWrap(True)
+        self.unfinished_session_label.setMinimumWidth(0)
+        self.unfinished_session_label.setVisible(False)
+        title_stack.addWidget(self.unfinished_session_label)
+
         self.title_label = QLabel(tr("intake.title"))
         self.title_label.setObjectName("PageTitle")
         self.title_label.setWordWrap(True)
-        self.body.addWidget(self.title_label)
+        self.title_label.setMinimumWidth(0)
+        title_stack.addWidget(self.title_label)
+
+        top_header.addLayout(title_stack, 1)
+
+        self.btn_continue_inspecting = QPushButton(tr("intake.continue_inspecting_btn"))
+        self.btn_continue_inspecting.setObjectName("ContinueInspectWidgetBtn")
+        self.btn_continue_inspecting.setFixedHeight(42)
+        self.btn_continue_inspecting.setMinimumWidth(216)
+        self.btn_continue_inspecting.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_continue_inspecting.setVisible(False)
+        top_header.addWidget(
+            self.btn_continue_inspecting,
+            0,
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom,
+        )
+
+        self.body.addLayout(top_header)
 
         # 1. Order Code Search Card (+ Head Smart + Quick QR Scan + QR Demo in --demo mode)
         self.search_card = QFrame()
@@ -906,6 +942,7 @@ class BoxIntakePage(ScrollPage):
         self.body.addStretch()
 
     def _connect_signals(self) -> None:
+        self.btn_continue_inspecting.clicked.connect(self.continue_inspecting_requested)
         self.order_code_field.returnPressed.connect(self._on_find_order_clicked)
         self.order_code_field.textChanged.connect(self._on_order_field_edited)
         self.btn_find_order.clicked.connect(self._on_find_order_clicked)
@@ -1086,6 +1123,7 @@ class BoxIntakePage(ScrollPage):
         self.col_box_lbl.setText(tr("intake.col.box_code"))
         self.col_status_lbl.setText(tr("intake.col.status"))
         self.col_action_lbl.setText(tr("intake.col.action"))
+        self._refresh_active_session_ui()
         self._suggest_popup.header_lbl.setText(tr("intake.head_smart_header"))
         if self._suggest_popup.isVisible() and self._suggest_popup.orders:
             self._suggest_popup.show_suggestions(self._suggest_popup.orders)
@@ -1118,6 +1156,7 @@ class BoxIntakePage(ScrollPage):
         self.scan_field.clear()
         self._set_order_field_text("")
         self._hide_error()
+        self._refresh_active_session_ui()
         if self._active_session is not None:
             self._load_order_object(
                 self._active_session.order,
@@ -1125,11 +1164,51 @@ class BoxIntakePage(ScrollPage):
             )
         else:
             self.order_card.setVisible(False)
+            self.order_context_changed.emit()
             QTimer.singleShot(0, self.order_code_field.setFocus)
+
+    def clear_loaded_order(self) -> None:
+        """Close the currently displayed Order card while keeping any active session banner."""
+        self._suggest_popup.hide()
+        self._box_code = None
+        self._scanned_box_code = None
+        self._order = None
+        self._expanded_boxes.clear()
+        self._show_all_boxes = False
+        self._details_open = False
+        self.scan_field.clear()
+        self._set_order_field_text("")
+        self._hide_error()
+        self.order_card.setVisible(False)
+        self.order_context_changed.emit()
+        QTimer.singleShot(0, self.order_code_field.setFocus)
+
+    def _refresh_active_session_ui(self) -> None:
+        session = self._active_session
+        has_active = session is not None
+        self.unfinished_session_label.setVisible(has_active)
+        self.btn_continue_inspecting.setVisible(has_active)
+        if session is not None:
+            self.unfinished_session_label.setText(
+                tr("intake.unfinished_session_hint", box=session.box_code.text)
+            )
+            self.btn_continue_inspecting.setText(tr("intake.continue_inspecting_btn"))
+            self.btn_continue_inspecting.setToolTip(
+                tr(
+                    "intake.continue_inspecting_tooltip",
+                    session=session.session_id,
+                    box=session.box_code.text,
+                    product=session.product.name,
+                )
+            )
+        else:
+            self.unfinished_session_label.clear()
+            self.btn_continue_inspecting.setToolTip("")
 
     def set_active_session(self, session: Optional[InspectionSession]) -> None:
         """Sync active in-progress session state and highlight its box row."""
         self._active_session = session
+        self._refresh_active_session_ui()
         if session is not None:
             if self._order is None or self._order.order_code == session.order.order_code:
                 self._load_order_object(session.order, expand_box=session.box_code.box_number)
@@ -1184,6 +1263,7 @@ class BoxIntakePage(ScrollPage):
                 self._order = None
                 self._box_code = None
                 self._scanned_box_code = None
+                self.order_context_changed.emit()
                 return False
 
         self._hide_error()
@@ -1299,6 +1379,8 @@ class BoxIntakePage(ScrollPage):
                 self._show_all_boxes = True
         self._render_order_card(order)
         self.order_card.setVisible(True)
+        if not same_order:
+            self.order_context_changed.emit()
 
     def _box_state_info(self, order: Order, box_code: BoxCode) -> tuple[str, str, bool, bool]:
         """Return ``(state_key, session_id_text, has_history, can_start)`` for ``box_code``."""
@@ -1347,12 +1429,12 @@ class BoxIntakePage(ScrollPage):
         if self._details_open:
             progress_txt = self._order_progress_text(order.order_code)
             detail_items = [
-                ("Category", product.category),
-                ("Product", f"{product.name} ({product.code})"),
-                ("Lot Progress", progress_txt),
+                (tr("intake.detail.category"), product.category),
+                (tr("intake.detail.product"), f"{product.name} ({product.code})"),
+                (tr("intake.detail.progress"), progress_txt),
             ]
             if order.sampled_boxes is not None:
-                detail_items.append(("Sample Boxes", _format_sampled_boxes(order)))
+                detail_items.append((tr("intake.detail.sample_boxes"), _format_sampled_boxes(order)))
             self.details_grid.set_items(detail_items)
             self.details_rules_label.setText("  ·  ".join(describe_rules(product)))
 
@@ -1360,6 +1442,7 @@ class BoxIntakePage(ScrollPage):
         while self._rows_layout.count():
             w = self._rows_layout.takeAt(0).widget()
             if w is not None:
+                w.hide()
                 w.deleteLater()
 
         total = max(1, order.total_boxes)
@@ -1369,6 +1452,7 @@ class BoxIntakePage(ScrollPage):
             bc = BoxCode(order.order_code, box_no, total)
             state_key, sid_txt, has_hist, can_start = self._box_state_info(order, bc)
             is_scanned = self._scanned_box_code is not None and self._scanned_box_code == bc
+            is_active_row = self._active_session is not None and self._active_session.box_code == bc
             row_widget = _BoxRowWidget(
                 box_code=bc,
                 state_key=state_key,
@@ -1377,6 +1461,7 @@ class BoxIntakePage(ScrollPage):
                 session_id_text=sid_txt,
                 has_history=has_hist,
                 can_start=can_start,
+                is_active_session=is_active_row,
                 parent=self._rows_holder,
             )
             row_widget.toggle_requested.connect(self._on_toggle_box_row)

@@ -3,9 +3,11 @@ from datetime import datetime
 import os
 from typing import Callable, Optional
 
-from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QPropertyAnimation, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
+    QAbstractScrollArea,
+    QDialog,
     QFrame,
     QGraphicsOpacityEffect,
     QHBoxLayout,
@@ -16,6 +18,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -191,6 +194,275 @@ def _make_chevron_pixmap(color_hex: str = "#93C5FD") -> QPixmap:
     painter.drawPath(chevron)
     painter.end()
     return pixmap
+
+
+def _make_question_pixmap() -> QPixmap:
+    pixmap = QPixmap(80, 80)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    pixmap.setDevicePixelRatio(2.0)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor("#2563EB"))
+    painter.drawEllipse(QRectF(2.0, 2.0, 36.0, 36.0))
+
+    q_font = QFont("Inter")
+    q_font.setPixelSize(22)
+    q_font.setWeight(QFont.Weight.Bold)
+    painter.setFont(q_font)
+    painter.setPen(QColor("#FFFFFF"))
+    painter.drawText(QRectF(2.0, 2.0, 36.0, 36.0), Qt.AlignmentFlag.AlignCenter, "?")
+    painter.end()
+    return pixmap
+
+
+class _ConfirmActionDialog(QDialog):
+    """DPI-safe modal confirmation dialog that wraps text naturally without clipping."""
+
+    def __init__(
+        self,
+        title: str,
+        message: str,
+        parent: Optional[QWidget] = None,
+        *,
+        ok_text: str = "OK",
+        cancel_text: str = "Cancel",
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("ConfirmActionDialog")
+        self.setWindowTitle(title)
+        self.setModal(True)
+        self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
+        self.setMinimumWidth(460)
+        self.setMaximumWidth(560)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 22, 24, 20)
+        root.setSpacing(20)
+
+        content_row = QHBoxLayout()
+        content_row.setContentsMargins(0, 0, 0, 0)
+        content_row.setSpacing(16)
+
+        icon_lbl = QLabel()
+        icon_lbl.setFixedSize(40, 40)
+        icon_lbl.setPixmap(_make_question_pixmap())
+        icon_lbl.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+        content_row.addWidget(icon_lbl, 0, Qt.AlignmentFlag.AlignTop)
+
+        self.message_label = QLabel(message)
+        self.message_label.setObjectName("ConfirmDialogMessage")
+        self.message_label.setWordWrap(True)
+        self.message_label.setMinimumWidth(340)
+        self.message_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum
+        )
+        self.message_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        content_row.addWidget(self.message_label, 1)
+        root.addLayout(content_row)
+
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 0, 0, 0)
+        btn_row.setSpacing(10)
+        btn_row.addStretch(1)
+
+        self.btn_ok = QPushButton(ok_text)
+        self.btn_ok.setObjectName("PrimaryButton")
+        self.btn_ok.setFixedHeight(38)
+        self.btn_ok.setMinimumWidth(104)
+        self.btn_ok.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_ok.setDefault(True)
+        self.btn_ok.clicked.connect(self.accept)
+
+        self.btn_cancel = QPushButton(cancel_text)
+        self.btn_cancel.setObjectName("SecondaryButton")
+        self.btn_cancel.setFixedHeight(38)
+        self.btn_cancel.setMinimumWidth(104)
+        self.btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_cancel.clicked.connect(self.reject)
+
+        btn_row.addWidget(self.btn_ok)
+        btn_row.addWidget(self.btn_cancel)
+        root.addLayout(btn_row)
+
+
+class BreadcrumbBar(QWidget):
+    """Windows-Explorer-style clickable breadcrumb navigation bar for the global header."""
+
+    segment_clicked = Signal(object)
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("BreadcrumbBar")
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self._plain_text = "AgroScan"
+        self._full_width = 80
+        self._seg_widgets: list[tuple[QWidget, Optional[QWidget]]] = []
+        self._badge_widget: Optional[QWidget] = None
+        self._ellipsis: Optional[QLabel] = None
+        self._row = QHBoxLayout(self)
+        self._row.setContentsMargins(0, 0, 0, 0)
+        self._row.setSpacing(2)
+
+    def sizeHint(self) -> QSize:  # noqa: N802 — Qt override
+        return QSize(self._full_width, 34)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 — Qt override
+        return QSize(0, 34)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 — Qt override
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self) -> None:
+        """Collapse the badge, then the leading segments (replaced by '…') when space is tight."""
+        if not self._seg_widgets:
+            return
+        spacing = self._row.spacing()
+
+        def width_of(widgets: list[QWidget]) -> int:
+            return sum(w.sizeHint().width() for w in widgets) + spacing * max(0, len(widgets) - 1)
+
+        for btn, sep in self._seg_widgets:
+            btn.setVisible(True)
+            if sep is not None:
+                sep.setVisible(True)
+        if self._badge_widget is not None:
+            self._badge_widget.setVisible(True)
+        if self._ellipsis is not None:
+            self._ellipsis.setVisible(False)
+
+        def visible_widgets() -> list[QWidget]:
+            out: list[QWidget] = []
+            if self._ellipsis is not None and self._ellipsis.isVisibleTo(self):
+                out.append(self._ellipsis)
+            for btn, sep in self._seg_widgets:
+                if sep is not None and sep.isVisibleTo(self):
+                    out.append(sep)
+                if btn.isVisibleTo(self):
+                    out.append(btn)
+            if self._badge_widget is not None and self._badge_widget.isVisibleTo(self):
+                out.append(self._badge_widget)
+            return out
+
+        def relayout() -> None:
+            self._row.invalidate()
+            self._row.activate()
+
+        avail = self.width()
+        if width_of(visible_widgets()) <= avail:
+            relayout()
+            return
+        if self._badge_widget is not None:
+            self._badge_widget.setVisible(False)
+        hidden = 0
+        while width_of(visible_widgets()) + (28 if hidden else 0) > avail and len(self._seg_widgets) - hidden > 1:
+            btn, sep = self._seg_widgets[hidden]
+            btn.setVisible(False)
+            if sep is not None:
+                sep.setVisible(False)
+            nxt_btn, nxt_sep = self._seg_widgets[hidden + 1]
+            if nxt_sep is not None:
+                nxt_sep.setVisible(False)
+            hidden += 1
+            if self._ellipsis is not None:
+                self._ellipsis.setVisible(True)
+        relayout()
+
+    def _clear(self) -> None:
+        self._seg_widgets = []
+        self._badge_widget = None
+        self._ellipsis = None
+        while self._row.count():
+            w = self._row.takeAt(0).widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+
+    def text(self) -> str:
+        return self._plain_text
+
+    def set_loading(self, page_label: str) -> None:
+        loading_txt = tr("header.loading_page", page=page_label)
+        self.set_segments(
+            [
+                ("AgroScan", PageKey.DASHBOARD, tr("header.breadcrumb_home_tooltip")),
+                (loading_txt, None, ""),
+            ]
+        )
+
+    def set_segments(
+        self,
+        segments: list[tuple[str, object, str]],
+        *,
+        session_badge: str = "",
+        session_tooltip: str = "",
+    ) -> None:
+        self._clear()
+        labels = [seg[0] for seg in segments]
+        self._plain_text = "  /  ".join(labels) + (
+            f"   ·   {session_badge}" if session_badge else ""
+        )
+
+        last_idx = len(segments) - 1
+        ellipsis = QLabel("…")
+        ellipsis.setObjectName("BreadcrumbSeparator")
+        ellipsis.setVisible(False)
+        self._row.addWidget(ellipsis, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._ellipsis = ellipsis
+
+        for idx, (label, target, tooltip) in enumerate(segments):
+            sep: Optional[QLabel] = None
+            if idx > 0:
+                sep = QLabel("/")
+                sep.setObjectName("BreadcrumbSeparator")
+                self._row.addWidget(sep, 0, Qt.AlignmentFlag.AlignVCenter)
+
+            is_current = idx == last_idx
+            btn = QPushButton(label)
+            btn.setObjectName("BreadcrumbItem")
+            btn.setProperty("current", "true" if is_current else "false")
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            if target is not None:
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.clicked.connect(lambda _checked=False, t=target: self.segment_clicked.emit(t))
+            else:
+                btn.setEnabled(False)
+            if tooltip:
+                btn.setToolTip(tooltip)
+            self._row.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
+            self._seg_widgets.append((btn, sep))
+
+        if session_badge:
+            badge = QLabel(session_badge)
+            badge.setObjectName("BreadcrumbSessionBadge")
+            badge.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            if session_tooltip:
+                badge.setToolTip(session_tooltip)
+            self._row.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
+            self._badge_widget = badge
+
+        self._row.addStretch(1)
+        # Natural (uncollapsed) width so the header always requests enough room when available.
+        all_w: list[QWidget] = []
+        for btn, sep in self._seg_widgets:
+            if sep is not None:
+                all_w.append(sep)
+            all_w.append(btn)
+        if self._badge_widget is not None:
+            all_w.append(self._badge_widget)
+        for w in all_w:
+            w.ensurePolished()
+        self._full_width = (
+            sum(w.sizeHint().width() for w in all_w) + self._row.spacing() * max(0, len(all_w) - 1) + 4
+        )
+        self.updateGeometry()
+        self._fit()
 
 
 class SidebarAccountButton(QPushButton):
@@ -466,10 +738,8 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(24, 0, 24, 0)
         layout.setSpacing(10)
 
-        self.breadcrumb = QLabel("AgroScan")
-        self.breadcrumb.setObjectName("Breadcrumb")
-        self.breadcrumb.setMinimumWidth(80)
-        layout.addWidget(self.breadcrumb)
+        self.breadcrumb = BreadcrumbBar(header)
+        layout.addWidget(self.breadcrumb, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addStretch()
 
         self.notice_label = QLabel("")
@@ -615,6 +885,7 @@ class MainWindow(QMainWindow):
         return self._pages.get(PageKey.CATALOG)  # type: ignore[return-value]
 
     def _connect_signals(self) -> None:
+        self.breadcrumb.segment_clicked.connect(self._on_breadcrumb_clicked)
         self.navigation.itemClicked.connect(self._on_nav_item_clicked)
         self.account_button.clicked.connect(self._open_account_menu)
         self.account_logout_action.triggered.connect(self._on_logout_clicked)
@@ -628,6 +899,8 @@ class MainWindow(QMainWindow):
 
         catalog = self.catalog_page
         intake = self.box_intake_page
+        if intake is not None:
+            intake.order_context_changed.connect(self._refresh_current_breadcrumb)
         if catalog is not None and intake is not None:
             catalog.catalog_changed.connect(intake.refresh_catalog_data)
 
@@ -638,6 +911,7 @@ class MainWindow(QMainWindow):
 
         intake.session_requested.connect(self._on_session_requested)
         intake.resume_requested.connect(lambda: self.navigate_to(PageKey.LIVE_INSPECTION))
+        intake.continue_inspecting_requested.connect(self._on_continue_inspecting_clicked)
         intake.history_requested.connect(self._on_box_history_requested)
 
         live.inspection_finished.connect(self._on_inspection_finished)
@@ -668,12 +942,48 @@ class MainWindow(QMainWindow):
                 f"✔  Box {record.session.box_code} marked as {record.review.decision.value}"
             )
 
-    def _on_session_requested(self, box_code: BoxCode, order: Order, notes: str) -> None:
-        def warn(message: str) -> None:
-            QMessageBox.warning(self, "Session In Progress", message)
+    def _ask_ok_cancel(self, title: str, message: str) -> bool:
+        dialog = _ConfirmActionDialog(
+            title,
+            message,
+            self,
+            ok_text=tr("common.ok"),
+            cancel_text=tr("common.cancel"),
+        )
+        accepted = dialog.exec() == int(QDialog.DialogCode.Accepted)
+        dialog.deleteLater()
+        return accepted
 
-        if self._release_active_session(box_code, warn):
-            self._open_session(box_code, order, notes)
+    def _discard_active_session_silently(self) -> None:
+        self._assessment_record = None
+        if self.live_inspection_page is not None:
+            self.live_inspection_page.clear_session()
+        if self.box_intake_page is not None:
+            self.box_intake_page.set_active_session(None)
+
+    def _on_continue_inspecting_clicked(self) -> None:
+        session = self._active_session()
+        if session is None:
+            return
+        if self._ask_ok_cancel(
+            tr("intake.dialog.resume_title"),
+            tr("intake.dialog.resume_body", box=session.box_code.text),
+        ):
+            self.navigate_to(PageKey.LIVE_INSPECTION)
+
+    def _on_session_requested(self, box_code: BoxCode, order: Order, notes: str) -> None:
+        current = self._active_session()
+        if current is not None:
+            if current.box_code == box_code:
+                self.navigate_to(PageKey.LIVE_INSPECTION)
+                return
+            if not self._ask_ok_cancel(
+                tr("intake.dialog.switch_title"),
+                tr("intake.dialog.switch_body", box=current.box_code.text),
+            ):
+                return
+            self._discard_active_session_silently()
+        self._open_session(box_code, order, notes)
 
     def _on_next_box(self, text: str, on_error: Callable[[str], None]) -> None:
         """Handle continuous scanning (D-020): submit current session and open the next box."""
@@ -785,10 +1095,10 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _start_loading(self, key: PageKey) -> None:
-        label = get_spec(key).label
+        label = tr(f"nav.page.{key.value}")
         self._pending_key = key
         self._is_loading = True
-        self.breadcrumb.setText(f"AgroScan  /  Loading {label}…")
+        self.breadcrumb.set_loading(label)
         self._sync_sidebar(key)
         self.page_stack.setCurrentWidget(self.loading_screen)
         self.loading_screen.start(
@@ -822,17 +1132,99 @@ class MainWindow(QMainWindow):
         self._sync_sidebar(key)
         self._fade_to(self._pages[key])
 
+    def _refresh_current_breadcrumb(self) -> None:
+        if not self._is_loading and self._current_key is not None:
+            self._update_breadcrumb(self._current_key)
+
+    def _on_breadcrumb_clicked(self, target: object) -> None:
+        if target == "box_intake_root":
+            if self._current_key != PageKey.BOX_INTAKE or self._is_loading:
+                self.navigate_to(PageKey.BOX_INTAKE)
+            elif self.box_intake_page is not None:
+                self.box_intake_page.clear_loaded_order()
+                self.box_intake_page.scroll.verticalScrollBar().setValue(0)
+            return
+
+        if target == "box_intake_order":
+            if self.box_intake_page is not None:
+                self.box_intake_page.scroll.verticalScrollBar().setValue(0)
+            return
+
+        if target == "back_to_live":
+            self._on_back_to_live()
+            return
+
+        if isinstance(target, PageKey):
+            if self._current_key != target or self._is_loading:
+                self.navigate_to(target)
+                return
+            page = self._pages.get(target)
+            if target == PageKey.INSPECTION_HISTORY and self.inspection_history_page is not None:
+                if self.inspection_history_page.search_field.text().strip():
+                    self.inspection_history_page._on_reset_filters()
+            scroll = getattr(page, "scroll", None)
+            if not isinstance(scroll, QAbstractScrollArea) and page is not None:
+                scroll = page.findChild(QAbstractScrollArea)
+            if isinstance(scroll, QAbstractScrollArea):
+                scroll.verticalScrollBar().setValue(0)
+
     def _update_breadcrumb(self, key: PageKey) -> None:
         spec = get_spec(key)
-        parts = ["AgroScan"]
-        if spec.parent is not None:
-            parts.append(tr(f"nav.page.{spec.parent.value}"))
-        parts.append(tr(f"nav.page.{key.value}"))
+        segments: list[tuple[str, object, str]] = [
+            ("AgroScan", PageKey.DASHBOARD, tr("header.breadcrumb_home_tooltip")),
+        ]
+        if key == PageKey.BOX_INTAKE:
+            intake_lbl = tr("nav.page.box_intake")
+            segments.append(
+                (intake_lbl, "box_intake_root", tr("header.breadcrumb_nav_tooltip", page=intake_lbl))
+            )
+            if self.box_intake_page is not None and self.box_intake_page.current_order is not None:
+                code = self.box_intake_page.current_order.order_code
+                segments.append((code, "box_intake_order", code))
+        elif key == PageKey.LIVE_INSPECTION:
+            intake_lbl = tr("nav.page.box_intake")
+            live_lbl = tr("nav.page.live_inspection")
+            segments.append(
+                (intake_lbl, PageKey.BOX_INTAKE, tr("header.breadcrumb_nav_tooltip", page=intake_lbl))
+            )
+            segments.append(
+                (live_lbl, PageKey.LIVE_INSPECTION, tr("header.breadcrumb_nav_tooltip", page=live_lbl))
+            )
+        elif key == PageKey.ASSESSMENT_RESULT:
+            intake_lbl = tr("nav.page.box_intake")
+            live_lbl = tr("nav.page.live_inspection")
+            res_lbl = tr("nav.page.assessment_result")
+            segments.append(
+                (intake_lbl, PageKey.BOX_INTAKE, tr("header.breadcrumb_nav_tooltip", page=intake_lbl))
+            )
+            segments.append(
+                (live_lbl, "back_to_live", tr("header.breadcrumb_nav_tooltip", page=live_lbl))
+            )
+            segments.append(
+                (res_lbl, PageKey.ASSESSMENT_RESULT, tr("header.breadcrumb_nav_tooltip", page=res_lbl))
+            )
+        else:
+            if spec.parent is not None:
+                parent_lbl = tr(f"nav.page.{spec.parent.value}")
+                segments.append(
+                    (parent_lbl, spec.parent, tr("header.breadcrumb_nav_tooltip", page=parent_lbl))
+                )
+            page_lbl = tr(f"nav.page.{key.value}")
+            segments.append(
+                (page_lbl, key, tr("header.breadcrumb_nav_tooltip", page=page_lbl))
+            )
+
         session = self._active_session()
-        text = "  /  ".join(parts)
+        badge_txt = ""
+        badge_tip = ""
         if spec.parent is not None and session is not None:
-            text += f"   ·   {session.session_id}"
-        self.breadcrumb.setText(text)
+            full_sid = session.session_id
+            badge_tip = f"{full_sid}  ·  {session.box_code.text}"
+            badge_txt = f"{full_sid[:16]}…" if len(full_sid) > 18 else full_sid
+
+        self.breadcrumb.set_segments(
+            segments, session_badge=badge_txt, session_tooltip=badge_tip
+        )
 
     def _sync_sidebar(self, key: PageKey) -> None:
         """Highlight the corresponding sidebar item (or parent item for workflow steps)."""
@@ -910,10 +1302,22 @@ class MainWindow(QMainWindow):
         session = self._active_session()
         if session is None:
             return True
+        action_label = (
+            tr("main.action_logout")
+            if action == "Log Out"
+            else tr("main.action_exit")
+            if action == "Exit"
+            else action
+        )
         answer = QMessageBox.question(
-            self, action,
-            f"Session {session.session_id} for box {session.box_code} has not been "
-            f"submitted and will be discarded. {action} anyway?",
+            self,
+            action_label,
+            tr(
+                "main.discard_on_action",
+                session=session.session_id,
+                box=session.box_code,
+                action=action_label.lower() if language_manager().language == "vi" else action_label,
+            ),
         )
         return answer == QMessageBox.StandardButton.Yes
 

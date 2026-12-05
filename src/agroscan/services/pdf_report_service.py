@@ -1,9 +1,7 @@
-"""PDF Inspection Certificate & Excel Summary Export Service (Database Design v1.2).
+"""PDF inspection certificate and report export entry points (Database Design v1.2).
 
-Uses ``reportlab`` to generate tamper-evident PDF inspection certificates and
-Database v1.2 multi-table summary reports, and ``openpyxl`` to generate
-multi-sheet Excel workbooks covering all 15 base tables and 3 views of the
-``agroscan`` PostgreSQL v1.2 schema.
+The aggregate PDF lives in ``summary_pdf`` and the Excel workbook in
+``excel_report``; both share ``report_common`` for theme and statistics.
 """
 
 from __future__ import annotations
@@ -14,9 +12,6 @@ from pathlib import Path
 from typing import Optional, Sequence, Union
 from xml.sax.saxutils import escape
 
-import openpyxl
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from openpyxl.utils import get_column_letter
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
@@ -42,6 +37,8 @@ from agroscan.models.inspection_models import (
 )
 from agroscan.services.app_settings import AppSettings, ConnectionSettings
 from agroscan.services.evidence_service import resolve_evidence_path
+from agroscan.services.excel_report import write_excel_report
+from agroscan.services.summary_pdf import page_decorator, write_summary_pdf
 from agroscan.ui.formatting import final_result_text, fmt_datetime, fmt_percent
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -96,7 +93,7 @@ def _styles() -> dict[str, ParagraphStyle]:
             fontName=bold_font,
             fontSize=15.5,
             leading=19.5,
-            textColor=colors.HexColor("#0F172A"),
+            textColor=colors.HexColor("#7A0C12"),
             spaceAfter=2 * mm,
         ),
         "subtitle": ParagraphStyle(
@@ -114,7 +111,7 @@ def _styles() -> dict[str, ParagraphStyle]:
             fontName=bold_font,
             fontSize=11,
             leading=14.5,
-            textColor=colors.HexColor("#1E293B"),
+            textColor=colors.HexColor("#B3131B"),
             spaceBefore=4 * mm,
             spaceAfter=2 * mm,
         ),
@@ -163,7 +160,7 @@ def _p(value: object, style: ParagraphStyle) -> Paragraph:
 def _default_table_style(body_font: str, bold_font: str) -> TableStyle:
     return TableStyle(
         [
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E293B")),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#B3131B")),
             ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
             ("FONTNAME", (0, 0), (-1, 0), bold_font),
             ("FONTSIZE", (0, 0), (-1, 0), 8.5),
@@ -171,8 +168,8 @@ def _default_table_style(body_font: str, bold_font: str) -> TableStyle:
             ("FONTSIZE", (0, 1), (-1, -1), 8),
             ("ALIGN", (0, 0), (-1, -1), "LEFT"),
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
-            ("GRID", (0, 0), (-1, -1), 0.45, colors.HexColor("#CBD5E1")),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F7F3F3")]),
+            ("GRID", (0, 0), (-1, -1), 0.45, colors.HexColor("#E3D5D6")),
             ("TOPPADDING", (0, 0), (-1, -1), 4),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
             ("LEFTPADDING", (0, 0), (-1, -1), 5),
@@ -468,7 +465,7 @@ def export_inspection_record_pdf(
         pagesize=A4,
         leftMargin=16 * mm,
         rightMargin=16 * mm,
-        topMargin=16 * mm,
+        topMargin=19 * mm,
         bottomMargin=16 * mm,
         title=f"AgroScan Certificate - {record.session.session_id}",
     )
@@ -482,7 +479,7 @@ def export_inspection_record_pdf(
     cert_sha256 = _compute_record_digest(record)
 
     # 1. Header
-    story.append(Paragraph("AGROSCAN — QUALITY INSPECTION CERTIFICATE (DB v1.2)", st["title"]))
+    story.append(Paragraph("Quality Inspection Certificate", st["title"]))
     story.append(
         Paragraph(
             f"Generated: {fmt_datetime(datetime.now())}   |   "
@@ -692,7 +689,8 @@ def export_inspection_record_pdf(
     story.append(Spacer(1, 5 * mm))
     story.append(_p(f"Certificate SHA-256 Seal: {cert_sha256}", st["mono"]))
 
-    doc.build(story)
+    draw = page_decorator(body_font, bold_font, "Inspection Certificate")
+    doc.build(story, onFirstPage=draw, onLaterPages=draw)
     return target
 
 
@@ -700,233 +698,23 @@ def export_summary_report_pdf(
     records: Sequence[InspectionRecord],
     summaries: Sequence[OrderSummary],
     output_path: Optional[Union[Path, str]] = None,
-    title: str = "AGROSCAN — DATABASE v1.2 INSPECTION & KPI REPORT",
+    title: str = "Quality Inspection Report",
     filter_description: str = "All Products & Dates",
     snapshot: Optional[DatabaseReportSnapshot] = None,
+    settings: Optional[Union[AppSettings, ConnectionSettings]] = None,
 ) -> Path:
-    """Generate an aggregate PDF report aligned with Database Design v1.2 (15 tables & 3 views)."""
+    """Generate the detailed aggregate PDF report (charts, tables, inspection cards)."""
     body_font, bold_font = _ensure_unicode_font()
-    st = _styles()
-    snap = snapshot or _fallback_snapshot(records, summaries)
-
     if output_path is None:
         DEFAULT_EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
         target = DEFAULT_EXPORTS_DIR / f"AgroScan_Report_{datetime.now():%Y%m%d_%H%M%S}.pdf"
     else:
         target = Path(output_path)
         target.parent.mkdir(parents=True, exist_ok=True)
-
-    doc = SimpleDocTemplate(
-        str(target),
-        pagesize=A4,
-        leftMargin=14 * mm,
-        rightMargin=14 * mm,
-        topMargin=14 * mm,
-        bottomMargin=14 * mm,
-        title=title,
+    return write_summary_pdf(
+        snapshot or _fallback_snapshot(records, summaries), records, target,
+        title, filter_description, body_font, bold_font, settings,
     )
-
-    base_tables_cnt = sum(1 for _, kind, _, _ in snap.table_counts if kind == "BASE TABLE")
-    views_cnt = sum(1 for _, kind, _, _ in snap.table_counts if kind == "VIEW")
-    total_active_slots = sum(int(r["active_slots"]) for r in snap.lot_rows)
-    reviewed_slots = sum(int(r["passed_slots"]) + int(r["failed_slots"]) for r in snap.lot_rows)
-
-    story = [
-        Paragraph(title, st["title"]),
-        _p(
-            f"Generated: {fmt_datetime(datetime.now())}   |   Source: {snap.backend_mode}   |   "
-            f"Schema: {snap.schema_name} ({base_tables_cnt} tables, {views_cnt} views)   |   "
-            f"Filter: {filter_description}   |   Lots: {len(snap.lot_rows)}   |   "
-            f"Sample Slots Reviewed: {reviewed_slots}/{total_active_slots}   |   "
-            f"Attempts: {len(snap.attempt_rows)}",
-            st["subtitle"],
-        ),
-    ]
-
-    # Section 1: Database Design v1.2 Schema Inventory (15 Base Tables & 3 Views)
-    story.append(
-        Paragraph(
-            f"1. Database Design v1.2 Schema & Record Counts ({base_tables_cnt} Base Tables · {views_cnt} Views)",
-            st["section"],
-        )
-    )
-    inv_rows = [
-        [str(idx), f"{snap.schema_name}.{name}", kind, str(cnt), desc]
-        for idx, (name, kind, cnt, desc) in enumerate(snap.table_counts, start=1)
-    ]
-    story.append(
-        _wrap_table(
-            ["#", "Schema Object", "Type", "Rows", "Domain Role"],
-            inv_rows,
-            [9 * mm, 46 * mm, 24 * mm, 16 * mm, 87 * mm],
-            st,
-            body_font,
-            bold_font,
-        )
-    )
-
-    # Section 2: Lot & Order AQL Sampling Summary
-    story.append(
-        Paragraph(
-            "2. Order, Lot & AQL Sampling Summary (orders · lots · sampling_rules · current_selections · latest_lot_decisions)",
-            st["section"],
-        )
-    )
-    lot_pdf_rows = []
-    for r in snap.lot_rows:
-        active_s = int(r["active_slots"])
-        dec_txt = str(r["signed_outcome"])
-        if r.get("decision_version") and dec_txt != "—":
-            dec_txt = f"v{r['decision_version']} · {dec_txt}"
-            if r.get("override_reason"):
-                dec_txt += " (Exception)"
-        lot_pdf_rows.append([
-            f"{r['order_code']}\n({r['lot_code']})",
-            f"{r['product_name']} ({r['product_code']})",
-            str(r["declared_boxes"]),
-            f"{active_s} ({r['plan_status']})" if active_s else str(r["plan_status"]),
-            str(r["passed_slots"]),
-            str(r["failed_slots"]),
-            f"{r['pending_slots']}P / {r['reinspect_slots']}R / {r['draft_slots']}D",
-            str(r["unstarted_slots"]) if active_s else "—",
-            dec_txt,
-        ])
-    if not lot_pdf_rows:
-        lot_pdf_rows.append(["—", "No lots matched", "0", "—", "0", "0", "0", "—", "—"])
-    story.append(
-        _wrap_table(
-            ["Order / Lot", "Product", "Boxes (N)", "Sample (n)", "Pass", "Fail", "Pend/Re/Dr", "Rem.", "Signed Decision"],
-            lot_pdf_rows,
-            [27 * mm, 27 * mm, 15 * mm, 24 * mm, 11 * mm, 11 * mm, 22 * mm, 12 * mm, 33 * mm],
-            st,
-            body_font,
-            bold_font,
-        )
-    )
-
-    # Section 3: Sample Selections & Replacements
-    story.append(
-        Paragraph("3. Box Register & Sample Selections (boxes · sample_selections · current_selections)", st["section"])
-    )
-    sampled_only = [s for s in snap.selection_rows if s["slot_no"] != "Not sampled"] or snap.selection_rows[:15]
-    sel_pdf_rows = [
-        [
-            f"{s['order_code']} ({s['lot_code']})",
-            str(s["qr_label"]),
-            str(s["plan_version"]),
-            str(s["slot_no"]),
-            str(s["is_active"]),
-            f"Replaces {s['replaces_id']}: {s['reason']}" if s["replaces_id"] != "—" else str(s["scan_token"])[:18],
-        ]
-        for s in sampled_only
-    ]
-    if not sel_pdf_rows:
-        sel_pdf_rows.append(["—", "No selections recorded", "—", "—", "—", "—"])
-    story.append(
-        _wrap_table(
-            ["Order / Lot", "Box QR Label", "Plan", "Slot", "Status", "Replacement / Scan Token"],
-            sel_pdf_rows,
-            [30 * mm, 38 * mm, 14 * mm, 14 * mm, 24 * mm, 62 * mm],
-            st,
-            body_font,
-            bold_font,
-        )
-    )
-
-    # Section 4: Inspection Attempts, Batches & Rule Counts
-    story.append(
-        Paragraph(
-            "4. Inspection Attempts, Batches & Counted Units (inspections · inspection_batches · observed_products · box_rule_counts)",
-            st["section"],
-        )
-    )
-    att_pdf_rows = [
-        [
-            f"{a['inspection_id']} ({a['attempt_no']})",
-            str(a["box_qr"]),
-            str(a["db_state"]),
-            f"{a['batch_count']}B / {a['image_count']}I / {a['counted_units']}U",
-            str(a["rule_summary"]),
-            str(a["final_outcome"]),
-            fmt_datetime(a["started_at"]) if isinstance(a["started_at"], datetime) else "—",
-        ]
-        for a in snap.attempt_rows
-    ]
-    if not att_pdf_rows:
-        att_pdf_rows.append(["—", "No inspection attempts matched", "—", "—", "—", "—", "—"])
-    story.append(
-        _wrap_table(
-            ["Attempt (Ver)", "Box QR", "DB State", "Batches/Imgs/Units", "Rule Counts", "Outcome", "Started"],
-            att_pdf_rows,
-            [28 * mm, 34 * mm, 18 * mm, 24 * mm, 30 * mm, 24 * mm, 24 * mm],
-            st,
-            body_font,
-            bold_font,
-        )
-    )
-
-    # Section 5: Evidence Images & SHA-256 Hashes
-    story.append(Paragraph("5. Evidence Images & SHA-256 Digests (inspection_images)", st["section"]))
-    ev_pdf_rows = [
-        [
-            str(e["inspection_id"]),
-            f"B{e['batch_no']}",
-            str(e["is_count_image"]),
-            f"{e['source_kind']} ({e['usage_context']})",
-            str(e["object_key"]),
-            (str(e["sha256"])[:20] + "…") if e["sha256"] else "—",
-        ]
-        for e in snap.evidence_rows
-    ]
-    if not ev_pdf_rows:
-        ev_pdf_rows.append(["—", "—", "—", "—", "No evidence images in scope", "—"])
-    story.append(
-        _wrap_table(
-            ["Attempt", "Batch", "Count?", "Source", "Object Key", "SHA-256 (prefix)"],
-            ev_pdf_rows,
-            [24 * mm, 14 * mm, 14 * mm, 32 * mm, 52 * mm, 46 * mm],
-            st,
-            body_font,
-            bold_font,
-        )
-    )
-
-    # Section 6: Signed Lot Decisions
-    story.append(Paragraph("6. Signed Lot Decisions (lot_decisions · RSA-PSS / SHA-256)", st["section"]))
-    dec_pdf_rows = [
-        [
-            f"{d['order_code']} ({d['lot_code']})",
-            str(d["version"]),
-            str(d["signer"]),
-            f"d={d['defective_d']} ({d['ac_re']})",
-            f"{d['recommendation']} -> {d['outcome']}",
-            str(d["override_reason"]),
-        ]
-        for d in snap.decision_rows
-    ]
-    if not dec_pdf_rows:
-        dec_pdf_rows.append(["—", "—", "—", "—", "No signed lot decisions in scope", "—"])
-    story.append(
-        _wrap_table(
-            ["Order / Lot", "Ver", "Signer", "Defects (AQL)", "Rec -> Signed", "Reason / Override"],
-            dec_pdf_rows,
-            [30 * mm, 12 * mm, 28 * mm, 28 * mm, 28 * mm, 56 * mm],
-            st,
-            body_font,
-            bold_font,
-        )
-    )
-
-    report_digest = hashlib.sha256(
-        "|".join(
-            [*(f"{n}:{c}" for n, _, c, _ in snap.table_counts), *(str(a["inspection_id"]) for a in snap.attempt_rows)]
-        ).encode("utf-8")
-    ).hexdigest()
-    story.append(Spacer(1, 4 * mm))
-    story.append(_p(f"Report Batch SHA-256 Digest: {report_digest}", st["mono"]))
-
-    doc.build(story)
-    return target
 
 
 def export_report_excel(
@@ -936,410 +724,16 @@ def export_report_excel(
     snapshot: Optional[DatabaseReportSnapshot] = None,
     filter_description: str = "All Products & Dates",
 ) -> Path:
-    """Export Database Design v1.2 schema counts and all 15-table domain data to Excel (.xlsx)."""
+    """Export the statistics workbook (Dashboard, Inspections, Lots, Evidence)."""
     if output_path is None:
         DEFAULT_EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
         target = DEFAULT_EXPORTS_DIR / f"AgroScan_Report_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
     else:
         target = Path(output_path)
         target.parent.mkdir(parents=True, exist_ok=True)
-
     snap = snapshot or _fallback_snapshot(records, summaries)
-
-    wb = openpyxl.Workbook()
-    header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
-    alt_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
-    header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-    body_font = Font(name="Calibri", size=10)
-    thin_border = Border(
-        left=Side(style="thin", color="CBD5E1"),
-        right=Side(style="thin", color="CBD5E1"),
-        top=Side(style="thin", color="CBD5E1"),
-        bottom=Side(style="thin", color="CBD5E1"),
+    subtitle = (
+        f"Generated {fmt_datetime(datetime.now())}   |   Filter: {filter_description}"
+        f"   |   Source: {snap.backend_mode}"
     )
-
-    def _fmt_cell(val: object) -> object:
-        if isinstance(val, datetime):
-            return fmt_datetime(val)
-        return val
-
-    def _style_sheet(ws, headers: list[str], rows: list[list[object]]) -> None:
-        ws.append(headers)
-        for col_idx in range(1, len(headers) + 1):
-            cell = ws.cell(row=1, column=col_idx)
-            cell.fill = header_fill
-            cell.font = header_font
-            cell.alignment = Alignment(horizontal="left", vertical="center")
-            cell.border = thin_border
-        for idx, row_data in enumerate(rows):
-            ws.append([_fmt_cell(v) for v in row_data])
-            r_idx = ws.max_row
-            for col_idx in range(1, len(headers) + 1):
-                c = ws.cell(row=r_idx, column=col_idx)
-                c.font = body_font
-                c.border = thin_border
-                if idx % 2 == 1:
-                    c.fill = alt_fill
-        ws.freeze_panes = "A2"
-        for col_idx in range(1, len(headers) + 1):
-            col_letter = get_column_letter(col_idx)
-            max_len = max(
-                len(str(ws.cell(row=r, column=col_idx).value or ""))
-                for r in range(1, ws.max_row + 1)
-            )
-            ws.column_dimensions[col_letter].width = min(max(max_len + 4, 12), 56)
-
-    # Sheet 1: DB v1.2 Overview (15 Base Tables + 3 Views)
-    ws_overview = wb.active
-    ws_overview.title = "DB v1.2 Overview"
-    overview_rows: list[list[object]] = [
-        [idx, f"{snap.schema_name}.{name}", kind, cnt, desc, snap.backend_mode, filter_description]
-        for idx, (name, kind, cnt, desc) in enumerate(snap.table_counts, start=1)
-    ]
-    _style_sheet(
-        ws_overview,
-        ["#", "Schema Object", "Object Kind", "Row Count", "Domain Description", "Data Source", "Filter Scope"],
-        overview_rows,
-    )
-
-    # Sheet 2: Lot & Order Summary (orders + lots + sampling_rules + current_selections + latest_lot_decisions)
-    ws_lots = wb.create_sheet("Lot & Order Summary")
-    lot_excel_rows: list[list[object]] = []
-    for r in snap.lot_rows:
-        active_s = int(r["active_slots"])
-        reviewed_s = int(r["passed_slots"]) + int(r["failed_slots"])
-        pass_rate = f"{(int(r['passed_slots']) / reviewed_s * 100):.1f}%" if reviewed_s > 0 else "—"
-        lot_excel_rows.append([
-            r["order_code"],
-            r["lot_code"],
-            r["container_ref"],
-            r["product_code"],
-            r["product_name"],
-            r["category"],
-            r["supplier"],
-            r["declared_boxes"],
-            r["plan_status"],
-            active_s,
-            r["aql_spec"],
-            r["passed_slots"],
-            r["failed_slots"],
-            r["pending_slots"],
-            r["reinspect_slots"],
-            r["draft_slots"],
-            r["unstarted_slots"],
-            r["total_attempts"],
-            f"{r['completion_pct']:.1f}%" if active_s else "—",
-            pass_rate,
-            r["sampling_rec"],
-            f"v{r['decision_version']} · {r['signed_outcome']}" if r.get("decision_version") else r["signed_outcome"],
-            r["override_reason"] or "—",
-        ])
-    _style_sheet(
-        ws_lots,
-        [
-            "Order Code",
-            "Lot Code",
-            "Container Ref",
-            "Product Code",
-            "Product Name",
-            "Category",
-            "Supplier",
-            "Declared Boxes (N)",
-            "Sampling Plan Status",
-            "Active Sample Slots (n)",
-            "AQL Rule",
-            "Passed Slots",
-            "Failed Slots",
-            "Pending Review",
-            "Re-inspect",
-            "Draft (In Progress)",
-            "Unstarted Slots",
-            "Total Attempts",
-            "Slot Completion",
-            "Reviewed Pass Rate",
-            "System Lot Rec.",
-            "Signed Lot Decision",
-            "Override Reason",
-        ],
-        lot_excel_rows,
-    )
-
-    # Sheet 3: Boxes & Sample Plan (boxes + sample_selections + current_selections)
-    ws_boxes = wb.create_sheet("Boxes & Sample Plan")
-    _style_sheet(
-        ws_boxes,
-        [
-            "Order Code",
-            "Lot Code",
-            "Box No",
-            "Register Code",
-            "QR Label",
-            "Scan Token (UUID)",
-            "Plan Revision",
-            "Sample Slot",
-            "Slot Status",
-            "Replaces Selection ID",
-            "Replacement Reason",
-            "Selected At",
-        ],
-        [
-            [
-                s["order_code"],
-                s["lot_code"],
-                s["box_number"],
-                s["box_code"],
-                s["qr_label"],
-                s["scan_token"],
-                s["plan_version"],
-                s["slot_no"],
-                s["is_active"],
-                s["replaces_id"],
-                s["reason"],
-                s["selected_at"],
-            ]
-            for s in snap.selection_rows
-        ],
-    )
-
-    # Sheet 4: Inspection Attempts (inspections + box_rule_counts)
-    ws_attempts = wb.create_sheet("Inspection Attempts")
-    _style_sheet(
-        ws_attempts,
-        [
-            "Inspection ID",
-            "Attempt Version",
-            "Previous Attempt",
-            "Order Code",
-            "Lot Code",
-            "Slot No",
-            "Box QR",
-            "Product Code",
-            "Product Name",
-            "Inspector",
-            "Station",
-            "DB State",
-            "Whole-Box Confirmed",
-            "Batches",
-            "Images",
-            "Counted Units",
-            "Rule Counts (Affected/Total)",
-            "Machine Outcome",
-            "Reviewer",
-            "Box Result",
-            "Final Outcome",
-            "In Signed Manifest",
-            "Started At",
-            "Reviewed At",
-            "Review Note",
-        ],
-        [
-            [
-                a["inspection_id"],
-                a["attempt_no"],
-                a["previous_id"],
-                a["order_code"],
-                a["lot_code"],
-                a["slot_no"],
-                a["box_qr"],
-                a["product_code"],
-                a["product_name"],
-                a["inspector"],
-                a["station_code"],
-                a["db_state"],
-                a["whole_box_confirmed"],
-                a["batch_count"],
-                a["image_count"],
-                a["counted_units"],
-                a["rule_summary"],
-                a["machine_outcome"],
-                a["reviewer"],
-                a["box_result"],
-                a["final_outcome"],
-                a["in_signed_manifest"],
-                a["started_at"],
-                a["reviewed_at"],
-                a["review_note"],
-            ]
-            for a in snap.attempt_rows
-        ],
-    )
-
-    # Sheet 5: Batches, Images & Units (inspection_batches + inspection_images + observed_products)
-    ws_ev = wb.create_sheet("Batches Images & Units")
-    _style_sheet(
-        ws_ev,
-        [
-            "Inspection ID",
-            "Box QR",
-            "Batch No",
-            "Coverage Note",
-            "Image ID",
-            "Count Image",
-            "Source Kind",
-            "Usage Context",
-            "Dimensions (px)",
-            "Counted Units",
-            "Unit Warnings (G/Y/R)",
-            "Captured / Received At",
-            "Object Key",
-            "SHA-256 Digest",
-        ],
-        [
-            [
-                e["inspection_id"],
-                e["box_qr"],
-                e["batch_no"],
-                e["coverage_note"],
-                e["image_id"],
-                e["is_count_image"],
-                e["source_kind"],
-                e["usage_context"],
-                e["dimensions"],
-                e["counted_units"],
-                e["warnings"],
-                e["captured_at"],
-                e["object_key"],
-                e["sha256"],
-            ]
-            for e in snap.evidence_rows
-        ],
-    )
-
-    # Sheet 6: Catalog & Quality Rules (products + inspection_profiles + quality_rules)
-    ws_rules = wb.create_sheet("Catalog & Quality Rules")
-    _style_sheet(
-        ws_rules,
-        [
-            "Product Code",
-            "Product Name",
-            "Category",
-            "Profile Version",
-            "Profile Reference",
-            "Approved",
-            "Rule Code",
-            "Rule Type",
-            "Operator",
-            "Limit Ratio",
-            "Source Clause",
-        ],
-        [
-            [
-                c["product_code"],
-                c["product_name"],
-                c["category"],
-                c["profile_version"],
-                c["reference"],
-                c["approved"],
-                c["rule_code"],
-                c["rule_type"],
-                c["operator"],
-                c["limit_ratio"],
-                c["source_clause"],
-            ]
-            for c in snap.catalog_rule_rows
-        ],
-    )
-
-    # Sheet 7: Sampling Rules (sampling_rules)
-    ws_sampling = wb.create_sheet("Sampling Rules (AQL)")
-    _style_sheet(
-        ws_sampling,
-        [
-            "Rule ID",
-            "Edition",
-            "Level",
-            "AQL",
-            "Lot Min (N_min)",
-            "Lot Max (N_max)",
-            "Sample Size (n)",
-            "Accept (Ac)",
-            "Reject (Re)",
-            "Verification Status",
-        ],
-        [
-            [
-                sr["id"],
-                sr["edition"],
-                sr["level_code"],
-                sr["aql"],
-                sr["n_min"],
-                sr["n_max"],
-                sr["sample_n"],
-                sr["ac"],
-                sr["re"],
-                sr["status"],
-            ]
-            for sr in snap.sampling_rule_rows
-        ],
-    )
-
-    # Sheet 8: Signed Lot Decisions (lot_decisions)
-    ws_decisions = wb.create_sheet("Signed Lot Decisions")
-    _style_sheet(
-        ws_decisions,
-        [
-            "Decision ID",
-            "Order Code",
-            "Lot Code",
-            "Decision Version",
-            "Signer",
-            "Nonconforming Slots (d)",
-            "AQL Threshold (Ac / Re)",
-            "System Recommendation",
-            "Signed Outcome",
-            "Reason / Override",
-            "Signed At",
-            "Manifest SHA-256",
-        ],
-        [
-            [
-                d["decision_id"],
-                d["order_code"],
-                d["lot_code"],
-                d["version"],
-                d["signer"],
-                d["defective_d"],
-                d["ac_re"],
-                d["recommendation"],
-                d["outcome"],
-                d["override_reason"],
-                d["signed_at"],
-                d["manifest_sha256"],
-            ]
-            for d in snap.decision_rows
-        ],
-    )
-
-    # Sheet 9: Users & Audit Trail (users + audit_logs)
-    ws_audit = wb.create_sheet("Users & Audit Logs")
-    audit_and_users: list[list[object]] = [
-        [
-            f"USER:{u['login']}",
-            "—",
-            u["login"],
-            u["effective_role"],
-            f"account_status:{u['active'].lower()}",
-            "user",
-            f"db_role={u['db_role']}, can_review={u['can_review']}",
-        ]
-        for u in snap.user_rows
-    ] + [
-        [
-            a["id"],
-            a["occurred_at"],
-            a["actor"],
-            a["role"],
-            a["action"],
-            a["target_type"],
-            a["target_key"],
-        ]
-        for a in snap.audit_rows
-    ]
-    _style_sheet(
-        ws_audit,
-        ["Event / User ID", "Occurred At", "Actor / Login", "Role", "Action / Status", "Target Type", "Target Key / Flags"],
-        audit_and_users,
-    )
-
-    wb.save(str(target))
-    return target
+    return write_excel_report(snap, target, subtitle)
