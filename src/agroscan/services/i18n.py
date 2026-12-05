@@ -188,6 +188,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "intake.col.status": {"en": "Status", "vi": "Trạng thái"},
     "intake.col.action": {"en": "Action", "vi": "Thao tác"},
     "intake.box_status.in_progress": {"en": "●  In progress", "vi": "●  Đang kiểm định"},
+    "intake.box_status.draft_locked": {"en": "■  Draft (locked)", "vi": "■  Nháp đang khóa"},
     "intake.box_status.uninspected": {"en": "●  Not inspected", "vi": "●  Chưa kiểm định"},
     "intake.box_status.pending": {"en": "●  Pending review", "vi": "●  Chờ phê duyệt"},
     "intake.box_status.reinspect": {"en": "↻  Re-inspect", "vi": "↻  Cần kiểm lại"},
@@ -213,8 +214,8 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "vi": "Phiên chưa hoàn thành",
     },
     "intake.dialog.switch_body": {
-        "en": "Not finished ({box}).\nDo you want to end the current session and start a new one?",
-        "vi": "Bạn có phiên chưa hoàn thành ({box}).\nBạn có muốn kết thúc phiên và bắt đầu phiên mới?",
+        "en": "Not finished ({box}).\nUnsubmitted captures will be lost.\nOpen the new box?",
+        "vi": "Phiên chưa hoàn thành ({box}).\nẢnh chưa nộp sẽ bị mất.\nBạn có muốn mở thùng mới?",
     },
     "intake.dialog.resume_title": {
         "en": "Continue Session",
@@ -229,6 +230,11 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "intake.detail.progress": {"en": "Lot Progress", "vi": "Tiến độ lô"},
     "intake.detail.sample_boxes": {"en": "Sample Boxes", "vi": "Thùng lấy mẫu"},
     "intake.current_session": {"en": "Current session", "vi": "Phiên hiện tại"},
+    "intake.draft_locked_key": {"en": "Stored draft", "vi": "Bản nháp đã lưu"},
+    "intake.draft_locked_hint": {
+        "en": "{session}  ·  cannot be opened here",
+        "vi": "{session}  ·  không mở được trên trạm này",
+    },
     "intake.latest_session": {"en": "Latest session", "vi": "Phiên gần nhất"},
     "intake.box_qr_label": {"en": "Box QR", "vi": "Mã QR thùng"},
     "intake.view_history": {"en": "View history", "vi": "Xem lịch sử"},

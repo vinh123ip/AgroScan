@@ -619,9 +619,16 @@ class _BoxRowWidget(QFrame):
             sub_layout.setContentsMargins(16, 10, 16, 10)
             sub_layout.setSpacing(12)
 
+            val_stretch = 0
             if state_key == "in_progress" and session_id_text:
                 key_lbl = QLabel(tr("intake.current_session"))
                 val_lbl = QLabel(session_id_text)
+            elif state_key == "draft_locked":
+                key_lbl = QLabel(tr("intake.draft_locked_key"))
+                val_lbl = QLabel(tr("intake.draft_locked_hint", session=session_id_text))
+                val_lbl.setWordWrap(True)
+                val_lbl.setMinimumWidth(0)
+                val_stretch = 1
             elif session_id_text:
                 key_lbl = QLabel(tr("intake.latest_session"))
                 val_lbl = QLabel(f"{session_id_text}   ·   {box_code.text}")
@@ -632,8 +639,9 @@ class _BoxRowWidget(QFrame):
             key_lbl.setObjectName("BoxSubKey")
             val_lbl.setObjectName("BoxSubVal")
             sub_layout.addWidget(key_lbl)
-            sub_layout.addWidget(val_lbl)
-            sub_layout.addStretch()
+            sub_layout.addWidget(val_lbl, val_stretch)
+            if not val_stretch:
+                sub_layout.addStretch()
 
             if has_history or state_key == "in_progress":
                 btn_hist = QPushButton(tr("intake.view_history"))
@@ -1399,7 +1407,8 @@ class BoxIntakePage(ScrollPage):
         latest = sorted(prior, key=lambda r: r.session.started_at)[-1]
         sid = latest.session_id
         if latest.status == SessionStatus.IN_PROGRESS:
-            return ("in_progress", sid, True, is_sampled)
+            # A stored draft that is not the session open on this workstation.
+            return ("draft_locked", sid, True, False)
         if latest.status == SessionStatus.PENDING_REVIEW or latest.review is None:
             return ("pending", sid, True, False)
         if latest.review.decision == ReviewerDecision.RE_INSPECT:

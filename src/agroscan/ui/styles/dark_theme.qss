@@ -1220,6 +1220,7 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
     background-color: rgba(139, 92, 246, 0.20);
     color: #C4B5FD;
 }
+#BoxStatusPill[state="draft_locked"],
 #BoxStatusPill[state="not_sampled"] {
     background-color: rgba(100, 116, 139, 0.20);
     color: #94A3B8;

@@ -973,17 +973,21 @@ class MainWindow(QMainWindow):
 
     def _on_session_requested(self, box_code: BoxCode, order: Order, notes: str) -> None:
         current = self._active_session()
+        if current is not None and current.box_code == box_code:
+            self.navigate_to(PageKey.LIVE_INSPECTION)
+            return
+        # Make sure the new box can be opened before anything is thrown away.
+        session = self._create_session(box_code, order)
+        if session is None:
+            return
         if current is not None:
-            if current.box_code == box_code:
-                self.navigate_to(PageKey.LIVE_INSPECTION)
-                return
             if not self._ask_ok_cancel(
                 tr("intake.dialog.switch_title"),
                 tr("intake.dialog.switch_body", box=current.box_code.text),
             ):
                 return
             self._discard_active_session_silently()
-        self._open_session(box_code, order, notes)
+        self._activate_session(session, notes)
 
     def _on_next_box(self, text: str, on_error: Callable[[str], None]) -> None:
         """Handle continuous scanning (D-020): submit current session and open the next box."""
@@ -1022,13 +1026,21 @@ class MainWindow(QMainWindow):
             return False
         return self._submit_record(record, on_error)
 
-    def _open_session(self, box_code: BoxCode, order: Order, notes: str) -> None:
+    def _create_session(self, box_code: BoxCode, order: Order) -> Optional[InspectionSession]:
+        """Validate the box and build its session; nothing is stored until submission."""
         station = self._settings.load().station_name
         try:
-            session = self._repo.create_session(box_code, order, self._user.username, station)
+            return self._repo.create_session(box_code, order, self._user.username, station)
         except ValueError as exc:
             QMessageBox.warning(self, "Inspection could not be opened", str(exc))
-            return
+            return None
+
+    def _open_session(self, box_code: BoxCode, order: Order, notes: str) -> None:
+        session = self._create_session(box_code, order)
+        if session is not None:
+            self._activate_session(session, notes)
+
+    def _activate_session(self, session: InspectionSession, notes: str) -> None:
         session.notes = notes
         self._assessment_record = None
         self.live_inspection_page.start_session(session)
