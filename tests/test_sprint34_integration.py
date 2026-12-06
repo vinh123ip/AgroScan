@@ -105,8 +105,9 @@ class Sprint34Integration(unittest.TestCase):
         export = export_report_excel([reviewed], [], Path(self.tmp.name) / "report.xlsx")
         book = load_workbook(export, read_only=True)
         try:
-            rows = list(book["Inspection Attempts"].values)
-            self.assertEqual(rows[1][20], reviewed.review.decision.value)
+            rows = list(book["Inspections"].values)
+            self.assertEqual(rows[3][11], "Final result")
+            self.assertEqual(rows[4][11], reviewed.review.decision.value)
         finally:
             book.close()
 

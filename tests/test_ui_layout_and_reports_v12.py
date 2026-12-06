@@ -193,15 +193,10 @@ class TestUiResizeHistoryAndReportsV12(unittest.TestCase):
         self.assertEqual(sum(1 for _, k, _, _ in snap_mock.table_counts if k == "VIEW"), 3)
 
         expected_sheets = [
-            "DB v1.2 Overview",
-            "Lot & Order Summary",
-            "Boxes & Sample Plan",
-            "Inspection Attempts",
-            "Batches Images & Units",
-            "Catalog & Quality Rules",
-            "Sampling Rules (AQL)",
-            "Signed Lot Decisions",
-            "Users & Audit Logs",
+            "Dashboard",
+            "Inspections",
+            "Lots",
+            "Evidence",
         ]
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -229,9 +224,14 @@ class TestUiResizeHistoryAndReportsV12(unittest.TestCase):
             wb = openpyxl.load_workbook(str(xlsx_path), read_only=True)
             try:
                 self.assertEqual(wb.sheetnames, expected_sheets)
-                ws_ov = wb["DB v1.2 Overview"]
-                ov_rows = list(ws_ov.iter_rows(values_only=True))
-                self.assertEqual(len(ov_rows), 19)  # 1 header + 18 schema objects (15 tables + 3 views)
+                ws_insp = wb["Inspections"]
+                insp_rows = list(ws_insp.iter_rows(values_only=True))
+                self.assertEqual(insp_rows[3][0], "Inspection ID")
+                self.assertEqual(len(insp_rows), 4 + len(mock_repo.records))
+                ws_lots = wb["Lots"]
+                lot_rows = list(ws_lots.iter_rows(values_only=True))
+                self.assertEqual(lot_rows[3][0], "Order")
+                self.assertEqual(len(lot_rows), 4 + len(snap_mock.lot_rows))
             finally:
                 wb.close()
 
