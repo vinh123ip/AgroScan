@@ -291,6 +291,7 @@ class MockRepository:
         versions = self.records_for_box(box_code)
         for idx, rec in enumerate(versions, start=1):
             rec.version = idx
+            rec.previous_session_id = versions[idx - 2].session_id if idx > 1 else None
         return versions
 
     def _ensure_record_metadata(self, record: InspectionRecord) -> None:
@@ -362,6 +363,7 @@ class MockRepository:
         prior = self.records_for_box(record.session.box_code)
         if record not in prior:
             record.version = len(prior) + 1
+            record.previous_session_id = prior[-1].session_id if prior else None
             self._ensure_record_metadata(record)
             self.records.append(record)
         else:
@@ -770,6 +772,110 @@ class MockRepository:
                     continue
             result.append(record)
         return result
+
+    def filter_audit_events(
+        self,
+        *,
+        actor: Optional[str] = None,
+        lot: Optional[str] = None,
+        action: Optional[str] = None,
+        start: Optional[date] = None,
+        end: Optional[date] = None,
+        requester_role: Optional[Role] = None,
+        limit: int = 200,
+    ) -> list[AuditEvent]:
+        """Query in-memory audit events filtered by actor, lot/order, action, and time range."""
+        if requester_role is not None and requester_role not in (Role.ADMIN, Role.REVIEWER):
+            raise PermissionError("Only Admin or Reviewer roles can query audit logs.")
+
+        actor_needle = (actor or "").strip().casefold()
+        lot_needle = (lot or "").strip().casefold()
+        action_needle = (action or "").strip().casefold()
+        row_limit = max(1, int(limit or 200))
+
+        start_dt = (
+            start.astimezone().replace(tzinfo=None)
+            if isinstance(start, datetime) and start.tzinfo is not None
+            else start
+        )
+        end_dt = (
+            end.astimezone().replace(tzinfo=None)
+            if isinstance(end, datetime) and end.tzinfo is not None
+            else end
+        )
+
+        collected: list[AuditEvent] = []
+        for record in self.records:
+            order = record.session.order
+            lot_code = order.lot_code or order.order_code
+            order_code = order.order_code
+            rec_outcome = (
+                record.review.decision.value
+                if record.review is not None
+                else record.assessment.recommendation.value
+            )
+            for ev in record.audit_trail:
+                collected.append(
+                    AuditEvent(
+                        action=ev.action,
+                        actor=ev.actor,
+                        role=ev.role,
+                        timestamp=ev.timestamp,
+                        details=ev.details,
+                        target_type=ev.target_type or "inspection",
+                        target_key=ev.target_key or f"{record.session_id} (v{record.version})",
+                        lot_code=ev.lot_code or lot_code,
+                        order_code=ev.order_code or order_code,
+                        outcome=ev.outcome or rec_outcome,
+                        event_id=ev.event_id,
+                    )
+                )
+
+        for entry in getattr(self, "_audit_events", []):
+            details_map = entry.get("details") if isinstance(entry.get("details"), dict) else {}
+            collected.append(
+                AuditEvent(
+                    action=str(entry.get("action") or ""),
+                    actor=str(entry.get("actor") or "System"),
+                    role=str(entry.get("role") or "System"),
+                    timestamp=entry.get("occurred_at") or datetime.now(),
+                    details=str(details_map.get("text") or details_map.get("reason") or ""),
+                    target_type=str(entry.get("target_type") or ""),
+                    target_key=str(entry.get("target_key") or ""),
+                    lot_code=str(details_map.get("lot_code") or ""),
+                    order_code=str(details_map.get("order_code") or ""),
+                    outcome=str(details_map.get("outcome") or ""),
+                )
+            )
+
+        collected.sort(key=lambda e: e.timestamp, reverse=True)
+        filtered: list[AuditEvent] = []
+        for ev in collected:
+            if actor_needle and actor_needle not in ev.actor.casefold():
+                continue
+            if lot_needle and not (
+                lot_needle in ev.lot_code.casefold() or lot_needle in ev.order_code.casefold()
+            ):
+                continue
+            if action_needle and action_needle not in ev.action.casefold():
+                continue
+            ts = ev.timestamp.astimezone().replace(tzinfo=None) if ev.timestamp.tzinfo else ev.timestamp
+            if start_dt is not None:
+                if isinstance(start_dt, datetime):
+                    if ts < start_dt:
+                        continue
+                elif ts.date() < start_dt:
+                    continue
+            if end_dt is not None:
+                if isinstance(end_dt, datetime):
+                    if ts > end_dt:
+                        continue
+                elif ts.date() > end_dt:
+                    continue
+            filtered.append(ev)
+            if len(filtered) >= row_limit:
+                break
+        return filtered
 
     # ------------------------------------------------------------------
     # Seed data

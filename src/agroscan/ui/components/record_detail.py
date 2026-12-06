@@ -208,6 +208,7 @@ class RecordDetailWidget(QWidget):
         self.session_grid.set_items([
             ("Session",   session.session_id),
             ("Box",       f"{session.box_code.text}  ({ver_text})"),
+            ("Previous version", record.previous_session_id or "—"),
             ("Status",    fmt_status(session.status.value)),
             ("Product",   session.product.name),
             ("Supplier",  session.order.supplier),
