@@ -12,7 +12,7 @@
 - **Thị giác máy tính Edge & Bằng chứng SHA-256:** Chạy YOLOv8 ONNX trên `QThread` nền (`CentroidTracker`), hỗ trợ **Live Camera**, **Import Original**, **Simulation Feed** và theo dõi độ phủ toàn thùng (`BoxZone`). Ảnh gốc luôn được băm SHA-256 trước khi vẽ bounding box.
 - **Phân tích sâu Qwen-VL & Rule Engine:** Giao tiếp HTTP REST JSON Schema 1.0 tới LM Studio / `server/qwen_service.py`; Python Rule Engine đánh giá deterministic theo cấu hình trong DB.
 - **PostgreSQL Database Design v1.2:** Triển khai đầy đủ 15 bảng, 19 khóa ngoại, 3 views (`current_selections`, `latest_lot_decisions`, `box_rule_counts`), 5 lô seed mẫu (`DEMO-V12-01` → `DEMO-V12-05`), maker-checker độc lập và hồ sơ ký số RSA-PSS/SHA-256.
-- **Báo cáo PDF & Excel:** Xuất chứng nhận PDF có ảnh & SHA-256 (`reportlab`) và Excel 3-sheet (`openpyxl`) chuẩn tiếng Anh.
+- **Báo cáo PDF & Excel:** Xuất chứng nhận PDF có ảnh & SHA-256, báo cáo PDF chi tiết có biểu đồ (`reportlab`) và Excel thống kê 4 sheet (`openpyxl`), tông đỏ, chuẩn tiếng Anh.
 
 ---
 

@@ -97,7 +97,13 @@ class PostgresRepository:
             finally:
                 conn.close()
         except psycopg2.Error as exc:
-            raise ValueError(exc.diag.message_primary or str(exc)) from exc
+            msg = exc.diag.message_primary or str(exc)
+            if "An active inspector must open a draft attempt" in msg:
+                msg += (
+                    " (Update PostgreSQL trigger functions from scripts/db_v1_2/01_schema.sql "
+                    "in pgAdmin 4 to allow Admin submissions.)"
+                )
+            raise ValueError(msg) from exc
 
     def ping(self) -> tuple[bool, str]:
         try:
@@ -749,7 +755,7 @@ class PostgresRepository:
             JOIN agroscan.current_selections s ON s.box_id=b.id
             JOIN agroscan.inspection_profiles p ON p.id=l.profile_id
             JOIN agroscan.sampling_rules sr ON sr.id=l.sampling_rule_id
-            JOIN agroscan.users u ON u.login=%s AND u.active AND u.role='inspector'
+            JOIN agroscan.users u ON u.login=%s AND u.active AND u.role IN ('inspector', 'admin')
             LEFT JOIN LATERAL (
                 SELECT id,attempt_no,state FROM agroscan.inspections WHERE selection_id=s.id
                 ORDER BY attempt_no DESC LIMIT 1
@@ -759,11 +765,11 @@ class PostgresRepository:
         row = cur.fetchone()
         if row is None:
             cur.execute(
-                "SELECT 1 FROM agroscan.users WHERE login=%s AND active AND role='inspector'",
+                "SELECT 1 FROM agroscan.users WHERE login=%s AND active AND role IN ('inspector', 'admin')",
                 (inspector,),
             )
             if cur.fetchone() is None:
-                raise ValueError("An active inspector account is required.")
+                raise ValueError("An active inspector or admin account is required.")
             cur.execute("""
                 SELECT l.locked_at IS NOT NULL,
                        array(

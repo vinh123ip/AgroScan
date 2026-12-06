@@ -495,7 +495,7 @@ BEGIN
     END IF;
     IF TG_OP = 'INSERT' THEN
         IF NEW.state <> 'draft' OR NOT EXISTS (SELECT FROM users WHERE id = NEW.inspector_id
-                                               AND active AND role = 'inspector' FOR SHARE) THEN
+                                               AND active AND role IN ('inspector','admin') FOR SHARE) THEN
             RAISE EXCEPTION 'An active inspector must open a draft attempt';
         END IF;
         IF NEW.previous_id IS NOT NULL AND NOT EXISTS (SELECT FROM inspections p WHERE p.id = NEW.previous_id
@@ -581,7 +581,7 @@ LANGUAGE plpgsql SET search_path = agroscan, pg_catalog AS $$
 BEGIN
     IF NOT EXISTS (SELECT FROM audit_logs a JOIN users u ON u.id = a.actor_id
         WHERE a.action = 'inspection_submitted' AND a.target_type = 'inspection' AND a.target_key = NEW.id::text
-          AND u.active AND u.role = 'inspector' AND a.occurred_at = NEW.submitted_at
+          AND u.active AND u.role IN ('inspector','admin') AND a.occurred_at = NEW.submitted_at
           AND a.details->>'transaction_id' = pg_current_xact_id()::text) THEN
         RAISE EXCEPTION 'Submission requires its authenticated, timestamped audit event';
     END IF;
@@ -715,7 +715,7 @@ BEGIN
     WHEN 'inspection_submitted' THEN
         IF NEW.target_type <> 'inspection' OR NOT EXISTS (SELECT FROM inspections i WHERE i.id::text=NEW.target_key
             AND i.state='submitted' AND i.submitted_at=NEW.occurred_at)
-           OR NOT EXISTS (SELECT FROM users WHERE id=NEW.actor_id AND role='inspector' AND active FOR SHARE) THEN
+           OR NOT EXISTS (SELECT FROM users WHERE id=NEW.actor_id AND role IN ('inspector','admin') AND active FOR SHARE) THEN
             RAISE EXCEPTION 'Write the authenticated submission event immediately after submitting the draft';
         END IF;
     WHEN 'attempt_selected' THEN

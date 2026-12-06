@@ -40,6 +40,9 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "header.logout": {"en": "Logout", "vi": "Đăng xuất"},
     "header.notifications_tooltip": {"en": "Notifications", "vi": "Thông báo"},
     "header.language_tooltip": {"en": "Switch display language (English / Vietnamese)", "vi": "Chuyển ngôn ngữ hiển thị (Tiếng Anh / Tiếng Việt)"},
+    "header.breadcrumb_home_tooltip": {"en": "Go to Dashboard (Home)", "vi": "Về trang Tổng quan (Trang chủ)"},
+    "header.breadcrumb_nav_tooltip": {"en": "Go to {page}", "vi": "Đi tới {page}"},
+    "header.loading_page": {"en": "Loading {page}…", "vi": "Đang tải {page}…"},
     "sidebar.account": {"en": "Account", "vi": "Tài khoản"},
     "sidebar.account_tooltip": {"en": "Account options", "vi": "Tùy chọn tài khoản"},
 
@@ -128,6 +131,12 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "common.cancel": {"en": "Cancel", "vi": "Hủy"},
     "common.close": {"en": "Close", "vi": "Đóng"},
+    "main.action_exit": {"en": "Exit", "vi": "Thoát ứng dụng"},
+    "main.action_logout": {"en": "Log Out", "vi": "Đăng xuất"},
+    "main.discard_on_action": {
+        "en": "Session {session} for box {box} has not been submitted and will be discarded. {action} anyway?",
+        "vi": "Phiên {session} của thùng {box} chưa được gửi duyệt và sẽ bị hủy. Bạn vẫn muốn {action}?",
+    },
     "evidence.details_btn": {"en": "Details", "vi": "Chi tiết"},
     "evidence.details_title": {"en": "Evidence Details by Side", "vi": "Chi tiết ảnh bằng chứng theo góc chụp"},
     "evidence.no_zone_image": {
@@ -179,6 +188,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "intake.col.status": {"en": "Status", "vi": "Trạng thái"},
     "intake.col.action": {"en": "Action", "vi": "Thao tác"},
     "intake.box_status.in_progress": {"en": "●  In progress", "vi": "●  Đang kiểm định"},
+    "intake.box_status.draft_locked": {"en": "■  Draft (locked)", "vi": "■  Nháp đang khóa"},
     "intake.box_status.uninspected": {"en": "●  Not inspected", "vi": "●  Chưa kiểm định"},
     "intake.box_status.pending": {"en": "●  Pending review", "vi": "●  Chờ phê duyệt"},
     "intake.box_status.reinspect": {"en": "↻  Re-inspect", "vi": "↻  Cần kiểm lại"},
@@ -187,7 +197,44 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "intake.box_status.not_sampled": {"en": "—  Not in sample", "vi": "—  Ngoài mẫu"},
     "intake.resume_btn": {"en": "Resume inspection  →", "vi": "Tiếp tục kiểm định  →"},
     "intake.start_btn": {"en": "Start inspection  →", "vi": "Bắt đầu kiểm định  →"},
+    "intake.unfinished_session_hint": {
+        "en": "●  Unfinished session  ·  {box}",
+        "vi": "●  Hiện có phiên chưa hoàn thành  ·  {box}",
+    },
+    "intake.continue_inspecting_btn": {
+        "en": "●  Continue Inspecting  →",
+        "vi": "●  Tiếp tục kiểm định  →",
+    },
+    "intake.continue_inspecting_tooltip": {
+        "en": "Return directly to active session {session} ({box} · {product})",
+        "vi": "Quay lại trực tiếp phiên đang làm việc {session} ({box} · {product})",
+    },
+    "intake.dialog.switch_title": {
+        "en": "Unfinished Session",
+        "vi": "Phiên chưa hoàn thành",
+    },
+    "intake.dialog.switch_body": {
+        "en": "Not finished ({box}).\nUnsubmitted captures will be lost.\nOpen the new box?",
+        "vi": "Phiên chưa hoàn thành ({box}).\nẢnh chưa nộp sẽ bị mất.\nBạn có muốn mở thùng mới?",
+    },
+    "intake.dialog.resume_title": {
+        "en": "Continue Session",
+        "vi": "Tiếp tục phiên",
+    },
+    "intake.dialog.resume_body": {
+        "en": "Do you want to continue the current session ({box})?",
+        "vi": "Bạn muốn tiếp tục phiên ({box})?",
+    },
+    "intake.detail.category": {"en": "Category", "vi": "Danh mục"},
+    "intake.detail.product": {"en": "Product", "vi": "Sản phẩm"},
+    "intake.detail.progress": {"en": "Lot Progress", "vi": "Tiến độ lô"},
+    "intake.detail.sample_boxes": {"en": "Sample Boxes", "vi": "Thùng lấy mẫu"},
     "intake.current_session": {"en": "Current session", "vi": "Phiên hiện tại"},
+    "intake.draft_locked_key": {"en": "Stored draft", "vi": "Bản nháp đã lưu"},
+    "intake.draft_locked_hint": {
+        "en": "{session}  ·  cannot be opened here",
+        "vi": "{session}  ·  không mở được trên trạm này",
+    },
     "intake.latest_session": {"en": "Latest session", "vi": "Phiên gần nhất"},
     "intake.box_qr_label": {"en": "Box QR", "vi": "Mã QR thùng"},
     "intake.view_history": {"en": "View history", "vi": "Xem lịch sử"},
@@ -387,8 +434,8 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "reports.export_excel": {"en": "📊  Export Excel (.xlsx)", "vi": "📊  Xuất Excel (.xlsx)"},
     "reports.export_pdf": {"en": "📄  Export PDF", "vi": "📄  Xuất PDF"},
     "reports.scope_summary": {
-        "en": "{backend}  ·  {tables} base tables & {views} views  ·  Excel exports 9 sheets, PDF exports 6 sections",
-        "vi": "{backend}  ·  {tables} bảng cơ sở & {views} view  ·  Xuất Excel 9 sheet, PDF 6 phần",
+        "en": "{backend}  ·  {tables} base tables & {views} views  ·  Excel: 4 sheets, PDF: detailed",
+        "vi": "{backend}  ·  {tables} bảng cơ sở & {views} view  ·  Excel: 4 sheet, PDF: chi tiết",
     },
     "reports.kpi.lots": {"en": "LOTS & ORDERS", "vi": "LÔ & ĐƠN HÀNG"},
     "reports.kpi.lots_sub": {

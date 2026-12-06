@@ -9,10 +9,39 @@ QWidget {
 }
 
 QMainWindow,
-QDialog,
-QMessageBox {
+QDialog {
     background-color: #F4F7FB;
     color: #0F172A;
+}
+
+QMessageBox {
+    background-color: #FFFFFF;
+    color: #0F172A;
+    font-size: 13px;
+}
+
+QMessageBox QLabel {
+    color: #1E293B;
+    font-size: 13px;
+    font-weight: 400;
+    background-color: transparent;
+}
+
+QMessageBox QLabel#qt_msgbox_informativelabel {
+    color: #475569;
+    font-size: 12px;
+    font-weight: 400;
+}
+
+#ConfirmActionDialog {
+    background-color: #FFFFFF;
+}
+
+#ConfirmDialogMessage {
+    color: #0F172A;
+    font-size: 14px;
+    font-weight: 500;
+    background-color: transparent;
 }
 
 QLabel {
@@ -209,6 +238,60 @@ QMenu#AccountMenu::item:selected {
     font-size: 14px;
     font-weight: 600;
     color: #475569;
+}
+
+#BreadcrumbBar {
+    background-color: transparent;
+}
+
+#BreadcrumbItem {
+    background-color: transparent;
+    color: #64748B;
+    font-size: 14px;
+    font-weight: 600;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 4px 8px;
+}
+
+#BreadcrumbItem:hover {
+    background-color: #EFF6FF;
+    color: #1D4ED8;
+    border: 1px solid #BFDBFE;
+}
+
+#BreadcrumbItem:pressed {
+    background-color: #DBEAFE;
+    color: #1E40AF;
+}
+
+#BreadcrumbItem[current="true"] {
+    color: #0F172A;
+    font-weight: 700;
+}
+
+#BreadcrumbItem[current="true"]:hover {
+    background-color: #F1F5F9;
+    color: #1D4ED8;
+    border: 1px solid #CBD5E1;
+}
+
+#BreadcrumbSeparator {
+    color: #94A3B8;
+    font-size: 14px;
+    font-weight: 600;
+    padding: 0px 1px;
+}
+
+#BreadcrumbSessionBadge {
+    color: #1E40AF;
+    background-color: #EFF6FF;
+    border: 1px solid #DBEAFE;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 3px 8px;
+    margin-left: 4px;
 }
 
 #HeaderNotice {
@@ -626,14 +709,26 @@ QMessageBox QPushButton {
     font-size: 13px;
     font-weight: 600;
     border: 1px solid #CBD5E1;
-    border-radius: 6px;
+    border-radius: 8px;
     padding: 6px 18px;
-    min-width: 72px;
+    min-width: 84px;
+    min-height: 22px;
+    max-height: 34px;
 }
 QMessageBox QPushButton:hover {
     background-color: #EFF6FF;
     border: 1px solid #2563EB;
     color: #1D4ED8;
+}
+QMessageBox QPushButton:default {
+    background-color: #2563EB;
+    color: #FFFFFF;
+    border: 1px solid #1D4ED8;
+}
+QMessageBox QPushButton:default:hover {
+    background-color: #1D4ED8;
+    border: 1px solid #1E40AF;
+    color: #FFFFFF;
 }
 
 /* ====================================================
@@ -1149,6 +1244,29 @@ QScrollBar::sub-page:horizontal {
 /* ====================================================
    ORDER INTAKE PAGE (Order-first workflow)
    ==================================================== */
+#IntakeUnfinishedHint {
+    color: rgba(30, 58, 138, 0.72);
+    font-size: 13px;
+    font-weight: 600;
+    padding-bottom: 2px;
+}
+#ContinueInspectWidgetBtn {
+    background-color: #EFF6FF;
+    color: #1E40AF;
+    border: 1.5px solid #93C5FD;
+    border-radius: 10px;
+    font-size: 14px;
+    font-weight: 700;
+    padding: 0px 22px;
+}
+#ContinueInspectWidgetBtn:hover {
+    background-color: #DBEAFE;
+    color: #1D4ED8;
+    border: 1.5px solid #2563EB;
+}
+#ContinueInspectWidgetBtn:pressed {
+    background-color: #BFDBFE;
+}
 #IntakeSearchLabel, #IntakeQrLabel {
     font-size: 15px;
     font-weight: 700;
@@ -1266,6 +1384,7 @@ QScrollBar::sub-page:horizontal {
     background-color: #EDE9FE;
     color: #6D28D9;
 }
+#BoxStatusPill[state="draft_locked"],
 #BoxStatusPill[state="not_sampled"] {
     background-color: #E2E8F0;
     color: #64748B;
