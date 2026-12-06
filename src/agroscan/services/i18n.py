@@ -482,6 +482,101 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "vi": "Bảng Kết quả Kiểm định theo Ngày",
     },
     "reports.history_section": {"en": "Export History", "vi": "Lịch sử Xuất Báo cáo"},
+    "reports.signed_lot_label": {"en": "Signed Lot:", "vi": "Lô đã ký:"},
+    "reports.export_signed_pdf": {
+        "en": "🔏  Export Signed-Lot PDF (EN)",
+        "vi": "🔏  Xuất PDF Lô đã ký (EN)",
+    },
+    "reports.include_trend": {
+        "en": "Include daily trend summary",
+        "vi": "Kèm tóm tắt xu hướng theo ngày",
+    },
+    "reports.no_signed_lots": {
+        "en": "No signed lots available",
+        "vi": "Chưa có lô nào được ký",
+    },
+
+    # Independent Review, Attempt Selection & Lot Digital Signature (3.4.5.8)
+    "review.reason_required": {
+        "en": "Reason is required when overriding AI recommendation or requesting re-inspection.",
+        "vi": "Bắt buộc nhập lý do khi quyết khác khuyến nghị AI hoặc yêu cầu kiểm lại.",
+    },
+    "review.attempt_card": {
+        "en": "Authoritative Attempt Selection",
+        "vi": "Chọn Lượt Kiểm Định Chính Thức",
+    },
+    "review.attempt_reason_placeholder": {
+        "en": "Mandatory reason for choosing this authoritative attempt…",
+        "vi": "Lý do bắt buộc khi chọn lượt kiểm định chính thức…",
+    },
+    "review.attempt_apply_btn": {
+        "en": "Set Authoritative Attempt",
+        "vi": "Chốt lượt chính thức",
+    },
+    "review.lot_sign_card": {
+        "en": "Lot Finalization & Digital Signature (RSA-PSS/SHA-256)",
+        "vi": "Chốt Lô & Ký Số Quyết Định (RSA-PSS/SHA-256)",
+    },
+    "review.lot_select_label": {"en": "Target Lot:", "vi": "Lô cần ký:"},
+    "review.lot_outcome_label": {"en": "Final Decision:", "vi": "Quyết định cuối:"},
+    "review.lot_outcome_approve": {"en": "Approve Lot", "vi": "Duyệt Lô (Approve)"},
+    "review.lot_outcome_reject": {"en": "Reject Lot", "vi": "Từ chối Lô (Reject)"},
+    "review.lot_cert_label": {"en": "Certificate:", "vi": "Chứng chỉ ký:"},
+    "review.lot_cert_valid": {
+        "en": "Local Individual Test Key (Valid)",
+        "vi": "Khóa thử nghiệm cục bộ (Hợp lệ)",
+    },
+    "review.lot_cert_invalid": {
+        "en": "Simulate Invalid / Mismatched Certificate",
+        "vi": "Thử nghiệm chứng chỉ lỗi / không khớp",
+    },
+    "review.lot_reason_placeholder": {
+        "en": "Mandatory finalization / exception override reason…",
+        "vi": "Lý do chốt lô / ghi đè khuyến nghị bắt buộc…",
+    },
+    "review.lot_sign_btn": {
+        "en": "🔏  Sign & Verify Lot Decision",
+        "vi": "🔏  Ký & Xác minh Quyết định Lô",
+    },
+    "review.cert_test_badge": {
+        "en": "Test certificate — demonstration only",
+        "vi": "Test certificate — demonstration only",
+    },
+    "review.verify_verified": {
+        "en": "Signature: VERIFIED (RSA-PSS/SHA-256)",
+        "vi": "Chữ ký: ĐÃ XÁC MINH (RSA-PSS/SHA-256)",
+    },
+    "review.verify_failed": {
+        "en": "Signature: VERIFICATION FAILED",
+        "vi": "Chữ ký: XÁC MINH THẤT BẠI",
+    },
+    "review.verify_unsigned": {
+        "en": "Signature: UNSIGNED (Pending Finalization)",
+        "vi": "Chữ ký: CHƯA KÝ (Chờ chốt lô)",
+    },
+
+    # Retryable Error & Manual Fallback Handoff (3.3.5.7)
+    "handoff.error_banner_title": {
+        "en": "Recoverable Error / Manual Fallback",
+        "vi": "Lỗi có thể thử lại / Chuyển kiểm thủ công",
+    },
+    "handoff.retry_btn": {"en": "↻  Retry AI Step", "vi": "↻  Thử lại bước AI"},
+    "handoff.manual_reason_label": {
+        "en": "Manual fallback reason:",
+        "vi": "Lý do chuyển kiểm thủ công:",
+    },
+    "handoff.manual_reason_placeholder": {
+        "en": "Record why manual visual fallback was used (e.g. VLM timeout, count-only model)…",
+        "vi": "Ghi rõ lý do chuyển sang đánh giá thủ công (VD: VLM timeout, model chỉ đếm)…",
+    },
+    "handoff.back_retry_btn": {
+        "en": "↻  Retry in Live Inspection",
+        "vi": "↻  Quay lại thử lại AI",
+    },
+    "detail.manual_fallback": {
+        "en": "Manual fallback reason",
+        "vi": "Lý do chuyển thủ công",
+    },
 }
 
 

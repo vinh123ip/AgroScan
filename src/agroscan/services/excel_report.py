@@ -135,13 +135,26 @@ def _stacked_bar(ws: Worksheet, header_row: int, last_row: int,
     ws.add_chart(chart, anchor)
 
 
-def _dashboard(ws: Worksheet, stats: rc.ReportStats, subtitle: str) -> None:
+def _dashboard(
+    ws: Worksheet,
+    stats: rc.ReportStats,
+    subtitle: str,
+    *,
+    date_range: str = "All dates",
+    filter_summary: str = "All Products & Dates",
+    exporter: str = "system",
+    report_version: str = "v1.2",
+    include_trend_summary: bool = True,
+) -> None:
     ws.title = "Dashboard"
     width = 10
     _banner(ws, "AGROSCAN  |  INSPECTION STATISTICS", subtitle, width)
-    _widths(ws, [20, 11, 12, 15, 12, 11, 13, 13, 13, 12])
+    _widths(ws, [22, 12, 12, 15, 12, 11, 13, 13, 13, 12])
 
     total = stats.total
+    final_boxes = total.passed + total.failed
+    standard_signed = max(0, stats.signed_lots - stats.exceptions)
+    unsigned_lots = max(0, total.lots - stats.signed_lots)
     cards = [
         ("INSPECTIONS", stats.inspections, "0"),
         ("PASSED BOXES", total.passed, "0"),
@@ -161,15 +174,32 @@ def _dashboard(ws: Worksheet, stats: rc.ReportStats, subtitle: str) -> None:
             ws.merge_cells(start_row=row, start_column=col, end_row=row, end_column=col + 1)
     ws.row_dimensions[5].height = 34
     _put(ws, 6, 1,
-         f"Lots: {total.lots}   |   Boxes declared: {total.boxes}   |   Sample slots: {total.sampled}"
-         f"   |   Units counted: {stats.units}   |   Signed lots: {stats.signed_lots}"
-         f" ({stats.exceptions} by exception)",
+         f"Period: {date_range}   |   Filter: {filter_summary}   |   Exporter: {exporter}   |   Version: {report_version}",
+         size=9, color=rc.INK, border=False)
+    _put(ws, 7, 1,
+         f"Denominators — Boxes (slots): Final={final_boxes}/{total.sampled}, Pending/Open={total.open}, "
+         f"Not started={total.not_started}   |   Lots: Signed standard={standard_signed}, "
+         f"Exception={stats.exceptions}, Unsigned={unsigned_lots}   |   Counted physical units: {stats.units}",
          size=9, color=rc.MUTED, border=False)
 
     chart_colors = [rc.OUTCOME_COLORS[n][0] for n in rc.OUTCOMES]
 
-    _section(ws, 8, "RESULTS BY PRODUCT (current sample slots)")
-    header = 9
+    _section(ws, 9, "PERIOD SUMMARY & DENOMINATORS")
+    ps_header = 10
+    _header_row(ws, ps_header, [
+        "Scope / Category", "Final", "Pending / Open", "Exception", "Denominator", "Unit",
+    ])
+    period_rows = [
+        ("Sampled Boxes (Active Slots)", final_boxes, total.open, 0, total.sampled, "boxes"),
+        ("Reviewed Box Pass Rate", total.passed, total.failed, 0, final_boxes, "reviewed boxes"),
+        ("Shipment Lots (Signed Decisions)", standard_signed, unsigned_lots, stats.exceptions, total.lots, "lots"),
+        ("Inspection Attempts & Physical Units", stats.inspections, 0, 0, stats.units, "physical units"),
+    ]
+    for idx, prow in enumerate(period_rows):
+        _body_row(ws, ps_header + 1 + idx, prow, idx, {}, {1, 2, 3, 4, 5})
+
+    _section(ws, 16, "RESULTS BY PRODUCT (current sample slots)")
+    header = 17
     _header_row(ws, header, ["Product", "Lots", "Boxes", "Sampled", "Passed", "Failed", "Open",
                              "Not started", "Completion", "Pass rate"])
     products = stats.products or [rc.ProductStats(rc.DASH)]
@@ -217,24 +247,50 @@ def _dashboard(ws: Worksheet, stats: rc.ReportStats, subtitle: str) -> None:
 
     start = header + len(rc.OUTCOMES) + 7
     _section(ws, start, "DAILY TREND")
-    header = start + 1
-    _header_row(ws, header, ["Date", *rc.OUTCOMES, "Inspections", "Units counted"])
-    for index, day in enumerate(stats.days):
-        _body_row(ws, header + 1 + index,
-                  [day.day.strftime("%d/%m/%Y"), *(day.outcomes.get(n, 0) for n in rc.OUTCOMES),
-                   day.total, day.units],
-                  index, {}, set(range(1, 8)))
-    if stats.days:
-        last = header + len(stats.days)
-        _stacked_bar(ws, header, last, 2, 6, f"A{last + 2}", chart_colors)
+    if not include_trend_summary:
+        _put(
+            ws, start + 1, 1,
+            "Trend summary omitted by export option (numerical period statistics remain complete).",
+            color=rc.MUTED, border=False,
+        )
     else:
-        _put(ws, header + 1, 1, "No inspections in this period.", color=rc.MUTED, border=False)
+        header = start + 1
+        _header_row(ws, header, ["Date", *rc.OUTCOMES, "Inspections", "Units counted"])
+        for index, day in enumerate(stats.days):
+            _body_row(ws, header + 1 + index,
+                      [day.day.strftime("%d/%m/%Y"), *(day.outcomes.get(n, 0) for n in rc.OUTCOMES),
+                       day.total, day.units],
+                      index, {}, set(range(1, 8)))
+        if stats.days:
+            last = header + len(stats.days)
+            _stacked_bar(ws, header, last, 2, 6, f"A{last + 2}", chart_colors)
+        else:
+            _put(ws, header + 1, 1, "No inspections in this period.", color=rc.MUTED, border=False)
     _print_setup(ws)
 
 
-def write_excel_report(snapshot: DatabaseReportSnapshot, target: Path, subtitle: str) -> Path:
+def write_excel_report(
+    snapshot: DatabaseReportSnapshot,
+    target: Path,
+    subtitle: str,
+    *,
+    date_range: str = "All dates",
+    filter_summary: str = "All Products & Dates",
+    exporter: str = "system",
+    report_version: str = "v1.2",
+    include_trend_summary: bool = True,
+) -> Path:
     wb = openpyxl.Workbook()
-    _dashboard(wb.active, rc.build_stats(snapshot), subtitle)
+    _dashboard(
+        wb.active,
+        rc.build_stats(snapshot),
+        subtitle,
+        date_range=date_range,
+        filter_summary=filter_summary,
+        exporter=exporter,
+        report_version=report_version,
+        include_trend_summary=include_trend_summary,
+    )
 
     _data_sheet(
         wb, "Inspections", "INSPECTION REGISTER", subtitle,
@@ -253,25 +309,40 @@ def write_excel_report(snapshot: DatabaseReportSnapshot, target: Path, subtitle:
     )
 
     lot_rows = []
+    decision_lookup = {
+        (str(d["order_code"]), str(d["lot_code"])): d for d in snapshot.decision_rows
+    }
     for lot in snapshot.lot_rows:
         sampled = int(lot["active_slots"])
         passed, failed = int(lot["passed_slots"]), int(lot["failed_slots"])
         reviewed = passed + failed
         reason = lot.get("override_reason")
+        dec_row = decision_lookup.get((str(lot["order_code"]), str(lot["lot_code"])))
+        dec_ver = f"v{lot['decision_version']}" if lot.get("decision_version") else (
+            str(dec_row["version"]) if dec_row else rc.DASH
+        )
+        signer = str(lot.get("signer") or (dec_row["signer"] if dec_row else rc.DASH))
+        if dec_row is not None or lot.get("signed_outcome") not in (None, "", rc.DASH):
+            is_ver = bool(lot.get("verified", dec_row.get("verified", True) if dec_row else True))
+            verify_txt = "Verified" if is_ver else "Unverified"
+        else:
+            verify_txt = "Unsigned"
         lot_rows.append([
             lot["order_code"], lot["lot_code"], lot["product_name"], lot["supplier"],
             int(lot["declared_boxes"]), sampled, passed, failed, rc.lot_open_slots(lot),
             int(lot["unstarted_slots"]) if sampled else 0,
             reviewed / sampled if sampled else rc.DASH,
             passed / reviewed if reviewed else rc.DASH,
-            rc.lot_decision_text(lot), reason if reason not in (None, "") else rc.DASH,
+            rc.lot_decision_text(lot), dec_ver, signer, verify_txt,
+            reason if reason not in (None, "") else rc.DASH,
         ])
     _data_sheet(
         wb, "Lots", "LOT & SAMPLING SUMMARY", subtitle,
         ["Order", "Lot", "Product", "Supplier", "Boxes", "Sampled", "Passed", "Failed", "Open",
-         "Not started", "Completion", "Pass rate", "Lot decision", "Exception reason"],
-        [17, 10, 12, 24, 8, 10, 9, 9, 8, 12, 13, 11, 22, 55],
-        lot_rows, formats={10: "0.0%", 11: "0.0%"}, centered={1, 4, 5, 6, 7, 8, 9, 10, 11},
+         "Not started", "Completion", "Pass rate", "Lot decision", "Decision ver.", "Signer",
+         "Signature verify", "Exception reason"],
+        [17, 10, 12, 24, 8, 10, 9, 9, 8, 12, 13, 11, 22, 13, 16, 16, 55],
+        lot_rows, formats={10: "0.0%", 11: "0.0%"}, centered={1, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15},
     )
 
     _data_sheet(

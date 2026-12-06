@@ -7,10 +7,11 @@ the application closes. Replace with the PostgreSQL data-access layer later.
 """
 
 import copy
+import json
 import random
 from collections import defaultdict
 from dataclasses import fields
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, Union
 
@@ -23,8 +24,10 @@ from agroscan.models.inspection_models import (
     DatabaseReportSnapshot,
     DefectCriterion,
     EvidenceImage,
+    ExportAuditEntry,
     InspectionRecord,
     InspectionSession,
+    LotDecisionRecord,
     Order,
     OrderSummary,
     Product,
@@ -43,6 +46,26 @@ from agroscan.services.order_import import (
     validate_rows,
 )
 from agroscan.services.mock_auth import MockAuthService
+from agroscan.services.signing_service import (
+    SignatureVerificationResult,
+    compute_sha256_bytes,
+    sign_manifest_rsa_pss,
+    verify_signed_decision,
+)
+
+
+def requires_review_reason(record: InspectionRecord, decision: ReviewerDecision) -> bool:
+    """Return True when the reviewer overrides AI recommendation or requests re-inspection."""
+    if decision is ReviewerDecision.RE_INSPECT:
+        return True
+    rec = record.assessment.recommendation
+    if rec is AiRecommendation.PASS and decision is not ReviewerDecision.PASS:
+        return True
+    if rec is AiRecommendation.FAIL and decision is not ReviewerDecision.FAIL:
+        return True
+    if rec is AiRecommendation.NEEDS_REVIEW:
+        return True
+    return False
 
 
 def _default_products() -> list[Product]:
@@ -77,6 +100,12 @@ class MockRepository:
         self.orders: dict[str, Order] = {}
         self.records: list[InspectionRecord] = []
         self.export_history: list[tuple[datetime, str, str, str]] = []
+        self.export_audit_entries: list[ExportAuditEntry] = []
+        self.export_error_entries: list[ExportAuditEntry] = []
+        self._authoritative_attempts: dict[str, dict[str, object]] = {}
+        self._certificate_bindings: dict[str, list[dict[str, object]]] = defaultdict(list)
+        self._lot_decisions: list[LotDecisionRecord] = []
+        self._decision_counter = 0
 
         self._seed_orders()
         self._seed_history()
@@ -258,9 +287,60 @@ class MockRepository:
             )
         self.users.remove(existing)
 
-    def record_export(self, fmt: str, file_path: str, filter_summary: str = "All") -> None:
-        """Append an entry to export_history (T3.2)."""
-        self.export_history.insert(0, (datetime.now(), fmt, file_path, filter_summary))
+    def record_export(
+        self,
+        fmt: str,
+        file_path: str,
+        filter_summary: str = "All",
+        *,
+        exporter: str = "system",
+        version: str = "v1.2",
+        file_sha256: str = "",
+        lot_code: str = "",
+    ) -> ExportAuditEntry:
+        """Record a successful export with provenance metadata and file SHA-256 (3.5.5.4/3.5.5.5)."""
+        now = datetime.now()
+        self.export_history.insert(0, (now, fmt, file_path, filter_summary))
+        entry = ExportAuditEntry(
+            exported_at=now,
+            fmt=fmt,
+            file_path=file_path,
+            filter_summary=filter_summary,
+            exporter=exporter or "system",
+            version=version or "v1.2",
+            file_sha256=file_sha256,
+            lot_code=lot_code,
+            status="success",
+            error="",
+        )
+        self.export_audit_entries.insert(0, entry)
+        return entry
+
+    def record_export_error(
+        self,
+        fmt: str,
+        filter_summary: str,
+        error_message: str,
+        *,
+        exporter: str = "system",
+        version: str = "v1.2",
+        lot_code: str = "",
+    ) -> ExportAuditEntry:
+        """Record a failed export separately so failed attempts never appear as issued files."""
+        entry = ExportAuditEntry(
+            exported_at=datetime.now(),
+            fmt=fmt,
+            file_path="",
+            filter_summary=filter_summary,
+            exporter=exporter or "system",
+            version=version or "v1.2",
+            file_sha256="",
+            lot_code=lot_code,
+            status="failed",
+            error=str(error_message),
+        )
+        self.export_error_entries.insert(0, entry)
+        return entry
 
     def resolve_box(self, text: str) -> tuple[BoxCode, Order]:
         """Xác thực mã hộp quét được với danh sách đơn hàng.
@@ -395,6 +475,10 @@ class MockRepository:
             raise ValueError("This inspection is no longer pending.")
         if any(r.session.inspector == review.reviewer for r in self.records_for_box(record.session.box_code)):
             raise ValueError("An independent Reviewer is required.")
+        if requires_review_reason(record, review.decision) and not review.notes.strip():
+            raise ValueError(
+                "A non-empty reason is required when overriding the AI recommendation or requesting re-inspection."
+            )
         record.review = review
         record.session.status = SessionStatus.COMPLETED
         record.audit_trail.append(
@@ -416,6 +500,344 @@ class MockRepository:
                     note_id=f"note-{record.session_id}-rev-{len(record.attributed_notes) + 1}",
                 )
             )
+        if review.decision in (ReviewerDecision.PASS, ReviewerDecision.FAIL):
+            self._authoritative_attempts[record.session.box_code.text] = {
+                "session_id": record.session_id,
+                "reviewer": review.reviewer,
+                "reason": review.notes.strip() or "Latest complete independently reviewed attempt",
+                "selected_at": review.reviewed_at,
+            }
+
+    # ------------------------------------------------------------------
+    # Authoritative attempt selection & RSA-PSS lot signing (3.4.5.8)
+    # ------------------------------------------------------------------
+
+    def select_authoritative_attempt(
+        self,
+        box_code: BoxCode | str,
+        session_id: str,
+        reviewer_login: str,
+        reason: str,
+    ) -> dict[str, object]:
+        """Choose the authoritative reviewed attempt for a box with a mandatory reason."""
+        clean_reason = (reason or "").strip()
+        if not clean_reason:
+            raise ValueError("A non-empty reason is required when selecting an authoritative attempt.")
+        account = next((u for u in self.users if u.username == reviewer_login), None)
+        if not account or not account.is_active or account.role is not Role.REVIEWER:
+            raise ValueError("An active Reviewer is required to select an authoritative attempt.")
+
+        key = box_code.text if isinstance(box_code, BoxCode) else str(box_code).strip().upper()
+        target = next(
+            (r for r in self.records if r.session_id == session_id and r.session.box_code.text == key),
+            None,
+        )
+        if target is None:
+            raise ValueError(f"Attempt {session_id} was not found for box {key}.")
+        if target.review is None or target.review.decision not in (ReviewerDecision.PASS, ReviewerDecision.FAIL):
+            raise ValueError("Authoritative selection requires a reviewed Pass/Fail attempt.")
+        if any(r.session.inspector == reviewer_login for r in self.records_for_box(target.session.box_code)):
+            raise ValueError("An independent Reviewer is required; the inspector cannot self-approve.")
+
+        choice = {
+            "session_id": target.session_id,
+            "reviewer": reviewer_login,
+            "reason": clean_reason,
+            "selected_at": datetime.now(),
+        }
+        self._authoritative_attempts[key] = choice
+        target.audit_trail.append(
+            AuditEvent(
+                action="attempt_selected",
+                actor=reviewer_login,
+                role="Reviewer",
+                timestamp=choice["selected_at"],
+                details=f"Selected {target.session_id} as authoritative attempt: {clean_reason}",
+            )
+        )
+        return dict(choice)
+
+    def get_authoritative_attempt(self, box_code: BoxCode | str) -> Optional[dict[str, object]]:
+        key = box_code.text if isinstance(box_code, BoxCode) else str(box_code).strip().upper()
+        entry = self._authoritative_attempts.get(key)
+        return dict(entry) if entry is not None else None
+
+    def enroll_reviewer_certificate(
+        self,
+        admin_login: str,
+        reviewer_login: str,
+        certificate_der: bytes,
+        valid_from: datetime,
+        valid_until: datetime,
+        *,
+        status: str = "active",
+    ) -> str:
+        """Bind a Reviewer's individual X.509 test certificate fingerprint."""
+        admin = next((u for u in self.users if u.username == admin_login), None)
+        if not admin or not admin.is_active or admin.role is not Role.ADMIN:
+            raise ValueError("Certificate binding requires an active Admin.")
+        reviewer = next((u for u in self.users if u.username == reviewer_login), None)
+        if not reviewer or not reviewer.is_active or reviewer.role is not Role.REVIEWER:
+            raise ValueError("Certificate binding requires an active Reviewer.")
+        if status not in ("active", "revoked"):
+            raise ValueError("Certificate status must be 'active' or 'revoked'.")
+        fingerprint = compute_sha256_bytes(certificate_der)
+        self._certificate_bindings[reviewer_login].append(
+            {
+                "fingerprint": fingerprint,
+                "status": status,
+                "valid_from": valid_from if valid_from.tzinfo else valid_from.replace(tzinfo=timezone.utc),
+                "valid_until": valid_until if valid_until.tzinfo else valid_until.replace(tzinfo=timezone.utc),
+                "enrolled_by": admin_login,
+                "occurred_at": datetime.now(timezone.utc),
+            }
+        )
+        return fingerprint
+
+    def _active_certificate_binding(self, reviewer_login: str, fingerprint: str) -> Optional[dict[str, object]]:
+        matches = [
+            b for b in self._certificate_bindings.get(reviewer_login, [])
+            if b["fingerprint"] == fingerprint
+        ]
+        return matches[-1] if matches else None
+
+    def sign_lot_decision(
+        self,
+        order_code: str,
+        reviewer_login: str,
+        outcome: str,
+        reason: str,
+        private_key_pem: bytes,
+        certificate_der: bytes,
+        *,
+        lot_code: Optional[str] = None,
+        tamper_signature: bool = False,
+    ) -> LotDecisionRecord:
+        """Build canonical lot manifest, sign with RSA-PSS/SHA-256, verify, and store."""
+        clean_outcome = (outcome or "").strip().lower()
+        if clean_outcome not in ("approve", "reject"):
+            raise ValueError("Lot decision outcome must be 'approve' or 'reject'.")
+        clean_reason = (reason or "").strip()
+        if not clean_reason:
+            raise ValueError("A non-empty reason is required to sign a final lot decision.")
+
+        signer = next((u for u in self.users if u.username == reviewer_login), None)
+        if not signer or not signer.is_active or signer.role is not Role.REVIEWER:
+            raise ValueError("Finalization requires an active Reviewer.")
+
+        order = self.orders.get(order_code) or next(
+            (o for o in self.orders.values() if o.order_code.upper() == order_code.strip().upper()),
+            None,
+        )
+        if order is None:
+            raise ValueError(f"Order / lot {order_code} was not found.")
+        effective_lot = lot_code or order.lot_code or "LOT-01"
+
+        slots_payload: list[dict[str, object]] = []
+        box_ids: list[str] = []
+        defects = 0
+        demo_provenance = False
+        signed_attempts: list[str] = []
+
+        for box_no in range(1, order.total_boxes + 1):
+            bc = BoxCode(order.order_code, box_no, order.total_boxes)
+            box_versions = self.records_for_box(bc)
+            choice = self._authoritative_attempts.get(bc.text)
+            chosen_rec: Optional[InspectionRecord] = None
+            if choice is not None:
+                chosen_rec = next((r for r in box_versions if r.session_id == choice["session_id"]), None)
+            if chosen_rec is None:
+                reviewed = [
+                    r for r in box_versions
+                    if r.review is not None and r.review.decision in (ReviewerDecision.PASS, ReviewerDecision.FAIL)
+                ]
+                if reviewed:
+                    chosen_rec = reviewed[-1]
+                    choice = {
+                        "session_id": chosen_rec.session_id,
+                        "reviewer": chosen_rec.review.reviewer,
+                        "reason": chosen_rec.review.notes.strip() or "Latest reviewed attempt",
+                    }
+            if chosen_rec is None or chosen_rec.review is None:
+                raise ValueError(
+                    f"Active sample is incomplete: box {bc.text} does not have a reviewed attempt."
+                )
+            if chosen_rec.session.inspector == reviewer_login:
+                raise ValueError(
+                    f"Self-approval is prohibited: reviewer '{reviewer_login}' inspected box {bc.text}."
+                )
+            box_res = "conforming" if chosen_rec.review.decision == ReviewerDecision.PASS else "nonconforming"
+            if box_res == "nonconforming":
+                defects += 1
+            if any(ev.demo_image for ev in chosen_rec.evidence) or chosen_rec.detection.is_simulated:
+                demo_provenance = True
+            originals = [
+                {
+                    "image_id": idx,
+                    "object_key": ev.relative_path or f"demo/{chosen_rec.session_id}/img_{idx}.png",
+                    "sha256": ev.sha256 or "",
+                }
+                for idx, ev in enumerate(chosen_rec.evidence, start=1)
+            ]
+            slots_payload.append(
+                {
+                    "slot": box_no,
+                    "selection_id": box_no,
+                    "box_id": bc.text,
+                    "attempt_id": chosen_rec.session_id,
+                    "originals": originals,
+                    "machine": {
+                        "outcome": chosen_rec.assessment.recommendation.value.lower(),
+                        "reasons": list(chosen_rec.assessment.reasons),
+                    },
+                    "reviewed": box_res,
+                    "review_note": chosen_rec.review.notes,
+                    "choice_reviewer": choice["reviewer"],
+                    "choice_reason": choice["reason"],
+                }
+            )
+            box_ids.append(bc.text)
+            signed_attempts.append(chosen_rec.session_id)
+
+        ac, re_limit = 0, 1
+        recommendation = "reject" if defects >= re_limit else "approve"
+        if clean_outcome != recommendation and not clean_reason:
+            raise ValueError("An override reason is required when disagreeing with the sampling recommendation.")
+
+        prev_versions = [
+            d.version for d in self._lot_decisions
+            if d.order_code == order.order_code and d.lot_code == effective_lot
+        ]
+        next_version = (max(prev_versions) + 1) if prev_versions else 1
+        rules_payload = [
+            {
+                "code": c.defect_class,
+                "type": "exclusion" if c.is_critical else "ratio",
+                "operator": None if c.is_critical else c.operator,
+                "limit_ratio": None if c.is_critical else c.max_ratio,
+                "source_clause": "Configured profile v1",
+            }
+            for c in order.product.criteria
+        ]
+        manifest_dict: dict[str, object] = {
+            "schema_version": 1,
+            "lot_id": order.lot_id or 0,
+            "order_code": order.order_code,
+            "lot_code": effective_lot,
+            "decision_version": next_version,
+            "plan_version": 1,
+            "sample_n": order.total_boxes,
+            "criteria": {
+                "profile_id": 1,
+                "version": 1,
+                "reference": f"Profile / {order.product.code}",
+                "applicability": {"scope": "demo" if demo_provenance else "operational", "form": order.product.category},
+                "rules": rules_payload,
+            },
+            "slots": slots_payload,
+            "d": defects,
+            "Ac": ac,
+            "Re": re_limit,
+            "recommendation": recommendation,
+            "outcome": clean_outcome,
+            "reason": clean_reason,
+            "override_reason": clean_reason if clean_outcome != recommendation else None,
+            "signer_id": reviewer_login,
+        }
+        manifest_bytes = json.dumps(manifest_dict, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        cert_fp = compute_sha256_bytes(certificate_der)
+        binding = self._active_certificate_binding(reviewer_login, cert_fp)
+        now_utc = datetime.now(timezone.utc)
+        if binding is None or binding["status"] != "active":
+            raise ValueError(
+                "Signed decision requires an active enrolled certificate bound to this Reviewer."
+            )
+        if not (binding["valid_from"] <= now_utc <= binding["valid_until"]):
+            raise ValueError("Enrolled reviewer certificate is expired or outside its validity window.")
+
+        signature = sign_manifest_rsa_pss(manifest_bytes, private_key_pem)
+        if tamper_signature:
+            signature = bytes([signature[0] ^ 0xFF]) + signature[1:]
+
+        ver = verify_signed_decision(
+            manifest_bytes,
+            signature,
+            certificate_der,
+            expected_fingerprint=cert_fp,
+            check_time=now_utc,
+        )
+        if not ver.valid:
+            raise ValueError(f"Signature verification failed: {ver.error}")
+
+        self._decision_counter += 1
+        decision = LotDecisionRecord(
+            decision_id=self._decision_counter,
+            order_code=order.order_code,
+            lot_code=effective_lot,
+            version=next_version,
+            signer=reviewer_login,
+            outcome=clean_outcome,
+            recommendation=recommendation,
+            reason=clean_reason,
+            override_reason=clean_reason if clean_outcome != recommendation else "",
+            lot_id=order.lot_id,
+            product_code=order.product.code,
+            product_name=order.product.name,
+            supplier=order.supplier,
+            declared_boxes=order.total_boxes,
+            plan_version=1,
+            sample_n=order.total_boxes,
+            defective_d=defects,
+            ac=ac,
+            re=re_limit,
+            box_ids=box_ids,
+            manifest_bytes=manifest_bytes,
+            manifest_sha256=ver.manifest_sha256,
+            signature=signature,
+            signature_sha256=ver.signature_sha256,
+            certificate_der=certificate_der,
+            certificate_fingerprint=cert_fp,
+            signed_at=datetime.now(),
+            verified=True,
+            verification_detail="Verified (RSA-PSS/SHA-256)",
+            is_test_certificate=ver.is_test_certificate,
+            demo_provenance=demo_provenance,
+            manifest_dict=manifest_dict,
+        )
+        self._lot_decisions.insert(0, decision)
+        order.lot_outcome = clean_outcome
+        order.decision_version = next_version
+        order.sampling_recommendation = recommendation
+        order.override_reason = decision.override_reason or None
+        order.signed_attempts = tuple(signed_attempts)
+        return decision
+
+    def list_lot_decisions(
+        self,
+        *,
+        order_code: Optional[str] = None,
+        lot_code: Optional[str] = None,
+    ) -> list[LotDecisionRecord]:
+        results = []
+        for dec in self._lot_decisions:
+            if order_code and dec.order_code.upper() != order_code.strip().upper():
+                continue
+            if lot_code and dec.lot_code.upper() != lot_code.strip().upper():
+                continue
+            results.append(dec)
+        return results
+
+    def verify_lot_decision(self, decision: LotDecisionRecord) -> SignatureVerificationResult:
+        check_t = decision.signed_at
+        if check_t.tzinfo is None:
+            check_t = check_t.replace(tzinfo=timezone.utc)
+        return verify_signed_decision(
+            decision.manifest_bytes,
+            decision.signature,
+            decision.certificate_der,
+            expected_fingerprint=decision.certificate_fingerprint or None,
+            check_time=check_t,
+        )
 
     def add_attributed_note(
         self,
@@ -551,21 +973,27 @@ class MockRepository:
             ("inspection_batches", "BASE TABLE", len(self.records), "Physical sub-batches per inspection attempt"),
             ("inspection_images", "BASE TABLE", total_images, "Immutable original & count images with SHA-256"),
             ("observed_products", "BASE TABLE", total_units, "Detected physical units & per-rule AI/review findings"),
-            ("lot_decisions", "BASE TABLE", 0, "RSA-PSS/SHA-256 signed lot manifests & outcomes"),
+            ("lot_decisions", "BASE TABLE", len(self._lot_decisions), "RSA-PSS/SHA-256 signed lot manifests & outcomes"),
             ("audit_logs", "BASE TABLE", total_audits, "Immutable chronological audit & provenance log"),
             ("current_selections", "VIEW", total_boxes, "Active non-replaced sample slots for latest plan revision"),
-            ("latest_lot_decisions", "VIEW", 0, "Most recent signed lot decision per lot"),
+            ("latest_lot_decisions", "VIEW", len({(d.order_code, d.lot_code) for d in self._lot_decisions}), "Most recent signed lot decision per lot"),
             ("box_rule_counts", "VIEW", len(self.records) * max(1, total_rules // max(1, len(self.products))), "Distinct counted units & rule violations per inspection"),
         ]
 
         lot_rows = []
         selection_rows = []
+        decision_rows = []
+        latest_dec_map: dict[tuple[str, str], LotDecisionRecord] = {}
+        for dec in self._lot_decisions:
+            latest_dec_map.setdefault((dec.order_code, dec.lot_code), dec)
         for s in summaries:
             o = s.order
+            eff_lot = o.lot_code or "LOT-01"
+            latest_dec = latest_dec_map.get((o.order_code, eff_lot))
             lot_rows.append({
                 "lot_id": o.lot_id or 0,
                 "order_code": o.order_code,
-                "lot_code": o.lot_code or "LOT-01",
+                "lot_code": eff_lot,
                 "container_ref": "DEMO",
                 "product_code": o.product.code,
                 "product_name": o.product.name,
@@ -592,8 +1020,9 @@ class MockRepository:
                 "decision_version": o.decision_version,
                 "signed_outcome": o.lot_outcome or "—",
                 "override_reason": o.override_reason or "",
-                "signer": "—",
-                "signed_at": None,
+                "signer": latest_dec.signer if latest_dec else "—",
+                "signed_at": latest_dec.signed_at if latest_dec else None,
+                "verified": latest_dec.verified if latest_dec else False,
             })
             for box_no in range(1, o.total_boxes + 1):
                 bc = BoxCode(o.order_code, box_no, o.total_boxes)
@@ -612,6 +1041,26 @@ class MockRepository:
                     "reason": "—",
                     "selected_at": o.created_at,
                 })
+
+        scoped_orders = {s.order.order_code for s in summaries}
+        for dec in self._lot_decisions:
+            if dec.order_code not in scoped_orders:
+                continue
+            decision_rows.append({
+                "decision_id": dec.decision_id,
+                "order_code": dec.order_code,
+                "lot_code": dec.lot_code,
+                "version": f"v{dec.version}",
+                "signer": dec.signer,
+                "defective_d": dec.defective_d,
+                "ac_re": f"Ac={dec.ac} / Re={dec.re}",
+                "recommendation": dec.recommendation,
+                "outcome": dec.outcome,
+                "override_reason": dec.override_reason or dec.reason,
+                "signed_at": dec.signed_at,
+                "manifest_sha256": dec.manifest_sha256,
+                "verified": dec.verified,
+            })
 
         attempt_rows = []
         evidence_rows = []
@@ -649,7 +1098,7 @@ class MockRepository:
                 "reviewer": r.review.reviewer if r.review else "—",
                 "box_result": box_res,
                 "final_outcome": r.review.decision.value if r.review else f"AI: {r.assessment.recommendation.value}",
-                "in_signed_manifest": "No",
+                "in_signed_manifest": "Yes" if r.session_id in r.session.order.signed_attempts else "No",
                 "started_at": r.session.started_at,
                 "submitted_at": r.session.started_at,
                 "reviewed_at": r.review.reviewed_at if r.review else None,
@@ -731,7 +1180,7 @@ class MockRepository:
                 "id": 1, "edition": "DEMO", "level_code": "FULL", "aql": 2.5,
                 "n_min": 1, "n_max": 9999, "sample_n": 10, "ac": 0, "re": 1, "status": "demo",
             }],
-            decision_rows=[],
+            decision_rows=decision_rows,
             user_rows=user_rows,
             audit_rows=audit_rows,
         )
@@ -849,5 +1298,11 @@ class MockRepository:
                 [ReviewerDecision.PASS, ReviewerDecision.RE_INSPECT]
             )
             self.apply_review(
-                record, ReviewRecord(decision, "reviewer", reviewed_at=started + timedelta(minutes=30))
+                record,
+                ReviewRecord(
+                    decision,
+                    "reviewer",
+                    notes="Seeded demo review confirmation.",
+                    reviewed_at=started + timedelta(minutes=30),
+                ),
             )

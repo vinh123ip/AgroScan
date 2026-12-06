@@ -836,7 +836,7 @@ class MainWindow(QMainWindow):
         if key == PageKey.INSPECTION_HISTORY:
             return InspectionHistoryPage(self._repo, self._settings, current_user=self._user)
         if key == PageKey.REPORTS:
-            return ReportsPage(self._repo)
+            return ReportsPage(self._repo, current_user=self._user)
         if key == PageKey.CATALOG:
             return CatalogPage(self._repo)
         if key == PageKey.DATA_IMPORT:

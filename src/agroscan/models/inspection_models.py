@@ -490,6 +490,8 @@ class InspectionRecord:
     audit_trail:      list[AuditEvent] = field(default_factory=list)
     version:          int = 1
     whole_box_confirmed: bool = False
+    manual_fallback_reason: str = ""
+    retryable_error: Optional[str] = None
 
     @property
     def session_id(self) -> str:
@@ -573,3 +575,57 @@ class DatabaseReportSnapshot:
     decision_rows: list[dict[str, object]] = field(default_factory=list)
     user_rows: list[dict[str, object]] = field(default_factory=list)
     audit_rows: list[dict[str, object]] = field(default_factory=list)
+
+
+@dataclass
+class LotDecisionRecord:
+    """Signed final lot decision (Database Design v1.2 ``lot_decisions``, US21/US23/US31)."""
+
+    decision_id: int
+    order_code: str
+    lot_code: str
+    version: int
+    signer: str
+    outcome: str                    # 'approve' | 'reject'
+    recommendation: str             # 'approve' | 'reject'
+    reason: str
+    override_reason: str = ""
+    lot_id: Optional[int] = None
+    product_code: str = ""
+    product_name: str = ""
+    supplier: str = ""
+    declared_boxes: int = 0
+    plan_version: int = 1
+    sample_n: int = 0
+    defective_d: int = 0
+    ac: int = 0
+    re: int = 1
+    box_ids: list[str] = field(default_factory=list)
+    manifest_bytes: bytes = b""
+    manifest_sha256: str = ""
+    signature: bytes = b""
+    signature_sha256: str = ""
+    certificate_der: bytes = b""
+    certificate_fingerprint: str = ""
+    signed_at: datetime = field(default_factory=datetime.now)
+    verified: bool = False
+    verification_detail: str = ""
+    is_test_certificate: bool = True
+    demo_provenance: bool = False
+    manifest_dict: dict[str, object] = field(default_factory=dict)
+
+
+@dataclass
+class ExportAuditEntry:
+    """Structured export audit log record (US31/US32, 3.5.5.4/3.5.5.5)."""
+
+    exported_at: datetime
+    fmt: str
+    file_path: str
+    filter_summary: str
+    exporter: str = "system"
+    version: str = "v1.2"
+    file_sha256: str = ""
+    lot_code: str = ""
+    status: str = "success"
+    error: str = ""

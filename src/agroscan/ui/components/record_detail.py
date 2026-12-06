@@ -222,6 +222,7 @@ class RecordDetailWidget(QWidget):
             ("Attempt in signed manifest", "Yes" if record.session_id in session.order.signed_attempts else "No"),
             ("Sampling recommendation", session.order.sampling_recommendation or "—"),
             ("Override reason", session.order.override_reason or "—"),
+            (tr("detail.manual_fallback"), record.manual_fallback_reason or "—"),
         ])
 
         # Box Version History & Diff (3.4.4.2)
