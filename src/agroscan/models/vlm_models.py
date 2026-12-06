@@ -153,6 +153,8 @@ class VlmAnalysis:
     error:          Optional[VlmError] = None
     schema_version: str = SCHEMA_VERSION
     is_simulated:   bool = False                 # UI-shell flag, never sent by the server
+    backend:        Optional[str] = None         # Local runtime provenance, never sent by schema
+    prompt_version: Optional[str] = None         # Local runtime provenance, never sent by schema
 
     @property
     def is_error(self) -> bool:

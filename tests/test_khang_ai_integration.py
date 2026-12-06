@@ -81,6 +81,9 @@ from server.qwen_service import (
 WORKSPACE_VAL_DIR = Path(__file__).resolve().parents[3] / "data" / "development" / "apple-box-v2" / "val" / "images"
 WORKSPACE_ORANGE_TEST_DIR = Path(__file__).resolve().parents[3] / "data" / "development" / "orange-open-box-v3e" / "test" / "images"
 WORKSPACE_BANANA_TEST_DIR = Path(__file__).resolve().parents[3] / "data" / "development" / "banana-open-box-v1" / "test" / "images"
+WORKSPACE_APPLE_V3_TEST_DIR = Path(__file__).resolve().parents[3] / "data" / "development" / "apple-box-v3" / "test" / "images"
+WORKSPACE_ORANGE_V4_TEST_DIR = Path(__file__).resolve().parents[3] / "data" / "development" / "orange-open-box-v4" / "test" / "images"
+WORKSPACE_BANANA_V2_TEST_DIR = Path(__file__).resolve().parents[3] / "data" / "development" / "banana-open-box-v2" / "test" / "images"
 WORKSPACE_CLF_TEST_DIR = Path(__file__).resolve().parents[3] / "data" / "development" / "classifier-4class-v1" / "test"
 _KHANG_BUNDLE_READY = (
     KhangAiAdapter().is_available("apple")
@@ -163,6 +166,36 @@ class TestKhangOnnxAndBugFixes(unittest.TestCase):
         self.assertEqual(engine.class_names, ["banana"])
         self.assertEqual(meta_banana["product"], "banana")
         self.assertTrue((base_dir / meta_banana["model_file"]).is_file())
+
+    @unittest.skipUnless(_KHANG_BUNDLE_READY, "Optional Khang ONNX bundle not installed")
+    def test_v3_manifest_contract_and_four_yolo11s_detectors_cpu_provider(self) -> None:
+        manifest, base_dir = load_khang_manifest()
+        self.assertEqual(manifest["schema"], MANIFEST_SCHEMA_V2)
+        self.assertEqual(manifest["vlm"]["prompt_version"], "br14-v3")
+        self.assertEqual(manifest["vlm"]["multiproduct_local_backend"], "llama_br14_v3")
+        self.assertIs(manifest["classifier"]["development_only"], True)
+        self.assertIs(manifest["classifier"]["can_make_final_decision"], False)
+
+        adapter = KhangAiAdapter()
+        engine = YoloEngine()
+        expected_detectors = [
+            ("apple", "open_box", 1280, ["apple"]),
+            ("apple", "tray", 960, ["apple"]),
+            ("orange", "open_box", 1280, ["orange"]),
+            ("banana", "open_box", 1280, ["banana"]),
+        ]
+        for product_code, preset, expected_size, expected_classes in expected_detectors:
+            with self.subTest(product=product_code, preset=preset):
+                meta = adapter.load_detector_preset(engine, preset, product_code=product_code)
+                self.assertTrue(engine.is_loaded)
+                self.assertIsNotNone(engine._session)
+                self.assertIn("CPUExecutionProvider", engine._session.get_providers())
+                self.assertEqual(meta["image_size"], expected_size)
+                self.assertEqual(engine.input_size, (expected_size, expected_size))
+                self.assertEqual(meta["classes"], expected_classes)
+                self.assertEqual(engine.class_names, expected_classes)
+                self.assertEqual(meta["arch"], "yolo11s")
+                self.assertTrue((base_dir / meta["model_file"]).is_file())
 
     @unittest.skipUnless(_KHANG_BUNDLE_READY, "Optional Khang ONNX bundle not installed")
     def test_tampered_manifest_sha256_is_rejected(self) -> None:
@@ -967,8 +1000,13 @@ class TestKhangRealAppleAndLiveInspection(unittest.TestCase):
                 self.assertTrue(page._use_khang_detector())
                 self.assertEqual(list(page._realtime_labels.keys()), [expected_cls])
 
-                with patch.object(QFileDialog, "getOpenFileName", return_value=(str(img_path), "")):
+                with (
+                    patch.object(QFileDialog, "getOpenFileName", return_value=(str(img_path), "")),
+                    patch.object(ImportPreviewDialog, "exec", return_value=int(ImportPreviewDialog.DialogCode.Accepted)),
+                    patch.object(CaptureSaveDialog, "exec", return_value=int(CaptureSaveDialog.DialogCode.Accepted)),
+                ):
                     page.btn_import.click()
+                    page._on_capture()
 
                 record = page.finalize()
                 self.assertIsNotNone(record)
@@ -1072,6 +1110,170 @@ class TestKhangRealAppleAndLiveInspection(unittest.TestCase):
         self.assertEqual(page.apple_preset_combo.currentData(), "open_box")
         self.assertTrue(page._use_khang_detector())
         self.assertEqual(list(page._realtime_labels.keys()), ["banana"])
+
+    @staticmethod
+    def _evaluate_detector_against_yolo_gt(
+        units: list,
+        img_width: int,
+        img_height: int,
+        label_path: Path,
+        *,
+        min_iou: float = 0.50,
+        min_recall: float = 0.70,
+        rel_count_tol: float = 0.25,
+    ) -> dict[str, float]:
+        gt_boxes: list[tuple[float, float, float, float]] = []
+        for raw_line in label_path.read_text(encoding="utf-8").splitlines():
+            parts = raw_line.split()
+            if len(parts) >= 5 and int(float(parts[0])) == 0:
+                xc, yc, bw, bh = (float(parts[1]), float(parts[2]), float(parts[3]), float(parts[4]))
+                gt_boxes.append(
+                    (
+                        (xc - bw / 2.0) * img_width,
+                        (yc - bh / 2.0) * img_height,
+                        (xc + bw / 2.0) * img_width,
+                        (yc + bh / 2.0) * img_height,
+                    )
+                )
+        if not gt_boxes:
+            raise AssertionError(f"Expected positive YOLO GT boxes in {label_path}")
+
+        def _box_iou(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+            ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+            ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+            inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+            area_a = max(0.0, a[2] - a[0]) * max(0.0, a[3] - a[1])
+            area_b = max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+            denom = area_a + area_b - inter
+            return inter / denom if denom > 0.0 else 0.0
+
+        pred_boxes = [(u.x, u.y, u.x + u.width, u.y + u.height) for u in units]
+        matched_gt: set[int] = set()
+        for pb in pred_boxes:
+            best_iou, best_idx = 0.0, -1
+            for idx, gb in enumerate(gt_boxes):
+                if idx in matched_gt:
+                    continue
+                val = _box_iou(pb, gb)
+                if val > best_iou:
+                    best_iou, best_idx = val, idx
+            if best_iou >= min_iou and best_idx >= 0:
+                matched_gt.add(best_idx)
+
+        gt_count = len(gt_boxes)
+        pred_count = len(pred_boxes)
+        recall = len(matched_gt) / float(gt_count)
+        max_count_diff = max(2, int(round(rel_count_tol * gt_count)))
+        if abs(pred_count - gt_count) > max_count_diff:
+            raise AssertionError(
+                f"Detector count out of tolerance for {label_path.name}: "
+                f"pred={pred_count}, gt={gt_count}, allowed_diff<={max_count_diff}"
+            )
+        if recall < min_recall:
+            raise AssertionError(
+                f"Detector localization recall@{min_iou:.2f} too low for {label_path.name}: "
+                f"matched={len(matched_gt)}/{gt_count} ({recall:.3f} < {min_recall:.2f})"
+            )
+        return {"gt": float(gt_count), "pred": float(pred_count), "recall": recall}
+
+    def test_codex_v3_detector_gt_verifier_rejects_severe_undercounting(self) -> None:
+        from agroscan.models.inspection_models import DetectedUnit
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lbl = Path(tmp) / "dense_sample.txt"
+            lbl.write_text(
+                "\n".join(
+                    f"0 {0.1 + 0.15 * i:.4f} 0.5000 0.1000 0.2000" for i in range(6)
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            single_unit = [DetectedUnit(50, 400, 100, 200, "apple", 0.92)]
+            with self.assertRaises(AssertionError):
+                self._evaluate_detector_against_yolo_gt(single_unit, 1000, 1000, lbl)
+
+    @unittest.skipUnless(
+        _KHANG_BUNDLE_READY
+        and WORKSPACE_APPLE_V3_TEST_DIR.is_dir()
+        and WORKSPACE_ORANGE_V4_TEST_DIR.is_dir()
+        and WORKSPACE_BANANA_V2_TEST_DIR.is_dir(),
+        "Optional Khang V3 bundle or V3 test images not present",
+    )
+    def test_real_v3_test_images_inference_including_negative_keeps_N_separate(self) -> None:
+        def _pick_test_image(images_dir: Path, *, positive: bool, min_gt: int = 5) -> Path:
+            labels_dir = images_dir.parent / "labels"
+            for img_path in sorted(images_dir.glob("*.jpg")):
+                self.assertNotIn("probe", img_path.parts)
+                lbl_path = labels_dir / f"{img_path.stem}.txt"
+                if not lbl_path.is_file():
+                    continue
+                lines = [ln.split() for ln in lbl_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                cls0_count = sum(1 for parts in lines if len(parts) >= 5 and int(float(parts[0])) == 0)
+                if positive and not img_path.name.startswith("neg_") and cls0_count >= min_gt:
+                    return img_path
+                if not positive and img_path.name.startswith("neg_") and cls0_count == 0 and not lines:
+                    return img_path
+            raise AssertionError(f"No {'positive' if positive else 'negative'} V3 test image found in {images_dir}")
+
+        apple_pos = _pick_test_image(WORKSPACE_APPLE_V3_TEST_DIR, positive=True, min_gt=5)
+        orange_pos = _pick_test_image(WORKSPACE_ORANGE_V4_TEST_DIR, positive=True, min_gt=5)
+        banana_pos = _pick_test_image(WORKSPACE_BANANA_V2_TEST_DIR, positive=True, min_gt=5)
+        apple_neg = _pick_test_image(WORKSPACE_APPLE_V3_TEST_DIR, positive=False)
+
+        page = LiveInspectionPage(self.settings)
+        self.addCleanup(page.deleteLater)
+        self.addCleanup(page.clear_session)
+
+        cases = [
+            ("apple_pos", "APPLE", "Apple", "apple_defect.onnx", 55, apple_pos, "apple_detector_open_box.onnx", "apple", True),
+            ("orange_pos", "ORANGE", "Orange", "orange_defect.onnx", 48, orange_pos, "orange_detector_open_box.onnx", "orange", True),
+            ("banana_pos", "BANANA", "Banana", "banana_defect.onnx", 37, banana_pos, "banana_detector_open_box.onnx", "banana", True),
+            ("apple_neg", "APPLE", "Apple", "apple_defect.onnx", 25, apple_neg, "apple_detector_open_box.onnx", "apple", False),
+        ]
+        for case_name, code, name, fallback_model, declared_n, img_path, expected_onnx, expected_cls, expect_pos in cases:
+            with self.subTest(case=case_name, image=img_path.name):
+                self.assertNotIn("probe", img_path.parts)
+                product = Product(
+                    code, name, "Fruit", fallback_model, ["fresh", "bruised", "rotten"],
+                    [DefectCriterion("bruised", 0.08), DefectCriterion("rotten", 0.0, is_critical=True)],
+                )
+                order = Order(f"DEMO-V3-{case_name.upper()}", product, "Vendor", total_boxes=4, expected_quantity=declared_n)
+                session = self.repo.create_session(BoxCode(order.order_code, 1, 4), order, "inspector", "STATION-01")
+                page.start_session(session)
+
+                self.assertEqual(page.apple_preset_combo.currentData(), "open_box")
+                self.assertTrue(page._use_khang_detector())
+                self.assertEqual(list(page._realtime_labels.keys()), [expected_cls])
+
+                with (
+                    patch.object(QFileDialog, "getOpenFileName", return_value=(str(img_path), "")),
+                    patch.object(ImportPreviewDialog, "exec", return_value=int(ImportPreviewDialog.DialogCode.Accepted)),
+                    patch.object(CaptureSaveDialog, "exec", return_value=int(CaptureSaveDialog.DialogCode.Accepted)),
+                ):
+                    page.btn_import.click()
+                    page._on_capture()
+
+                record = page.finalize()
+                self.assertIsNotNone(record)
+                self.assertEqual(len(record.evidence), 1)
+                ev = record.evidence[0]
+                self.assertEqual(ev.model_file, expected_onnx)
+                if expect_pos:
+                    lbl_path = img_path.parent.parent / "labels" / f"{img_path.stem}.txt"
+                    self._evaluate_detector_against_yolo_gt(
+                        ev.units, ev.width_px, ev.height_px, lbl_path, min_iou=0.50, min_recall=0.70, rel_count_tol=0.25
+                    )
+                else:
+                    self.assertEqual(len(ev.units), 0)
+                    self.assertEqual(record.detection.total_objects, 0)
+                self.assertEqual(record.detection.total_objects, len(ev.units))
+                self.assertTrue(all(u.label == expected_cls for u in ev.units))
+                self.assertFalse(record.detection.is_simulated)
+                self.assertFalse(record.detection.defect_classification_available)
+                self.assertEqual(record.assessment.recommendation, AiRecommendation.NEEDS_REVIEW)
+                self.assertEqual(order.expected_quantity, declared_n)
+                self.assertIsNotNone(page._last_container_check)
+                self.assertFalse(page._last_container_check.can_make_final_decision)
 
     def test_khang_sha_rejection_unloads_fallback_and_blocks_capture(self) -> None:
         base_eng = self._make_stub_engine()
@@ -1337,8 +1539,9 @@ class TestVlmBr14AndBugFixes(unittest.TestCase):
             server.server_close()
 
     def test_llama_br14_backend_via_build_vlm_response(self) -> None:
-        png_fake = b"\x89PNG\r\n\x1a\n" + b"0" * 64
-        b64 = base64.b64encode(png_fake).decode("ascii")
+        buf = BytesIO()
+        Image.new("RGB", (16, 16), (200, 50, 50)).save(buf, format="PNG")
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
         mock_findings = {
             "defects": [],
             "ocr": {"readable": False, "fields": [], "raw_text": ""},
@@ -1415,6 +1618,275 @@ class TestVlmBr14AndBugFixes(unittest.TestCase):
             res = request_deep_analysis(session, DetectionResult(10, {"fresh": 10}, 0.9), None, cfg, fallback_to_mock=False)
         self.assertFalse(res.is_error)
         self.assertEqual(res.observations, ["Apple surface looks intact."])
+
+    def test_qwen_service_defaults_to_loopback_host(self) -> None:
+        self.assertEqual(qwen_srv.DEFAULT_HOST, "127.0.0.1")
+        srv = create_server(port=0)
+        try:
+            self.assertEqual(srv.server_address[0], "127.0.0.1")
+        finally:
+            srv.server_close()
+
+    def test_vlm_client_blocks_non_local_and_file_urls_disables_proxy_and_fails_closed(self) -> None:
+        from agroscan.services.app_settings import ConnectionSettings
+
+        repo = MockRepository(seed=42)
+        session = repo.create_session(BoxCode("DH00122", 1, 6), repo.orders["DH00122"], "inspector", "S1")
+        det = DetectionResult(10, {"fresh": 10}, 0.9)
+
+        # 1. Fail-closed default (fallback_to_mock=False when omitted) vs explicit Demo fallback
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        closed_port = sock.getsockname()[1]
+        sock.close()
+        offline_cfg = ConnectionSettings(ai_url=f"http://127.0.0.1:{closed_port}", ai_timeout_s=1)
+        default_res = request_deep_analysis(session, det, None, offline_cfg)
+        self.assertTrue(default_res.is_error)
+        self.assertFalse(default_res.is_simulated)
+        self.assertEqual(default_res.error.code, VlmErrorCode.SERVICE_UNAVAILABLE)
+
+        demo_res = request_deep_analysis(session, det, None, offline_cfg, fallback_to_mock=True)
+        self.assertFalse(demo_res.is_error)
+        self.assertTrue(demo_res.is_simulated)
+
+        # 2. Block file:// SSRF, cloud/external URLs, credentials in URL, and unapproved LAN IPs
+        for unsafe_url in (
+            "file:///C:/Windows/win.ini",
+            "https://api.openai.com/v1/chat/completions",
+            "http://example.com:8000",
+            "http://user:secret@127.0.0.1:8000",
+            "http://192.168.1.10:8000",
+        ):
+            with patch.dict(os.environ, {"AGROSCAN_ALLOW_LAN_VLM": "0"}, clear=False):
+                blocked = request_deep_analysis(session, det, None, ConnectionSettings(ai_url=unsafe_url, ai_timeout_s=1))
+            self.assertTrue(blocked.is_error, f"Expected {unsafe_url} to be blocked")
+            self.assertEqual(blocked.error.code, VlmErrorCode.SERVICE_UNAVAILABLE)
+            self.assertFalse(blocked.error.retryable)
+
+        # 3. ProxyHandler({}) and redirect block on loopback HTTP calls
+        seen_handlers = []
+
+        class _OfflineOpener:
+            def open(self, req, timeout=0):
+                raise OSError("expected offline stop")
+
+        def _spy_build_opener(*handlers):
+            seen_handlers.extend(handlers)
+            return _OfflineOpener()
+
+        with patch("urllib.request.build_opener", side_effect=_spy_build_opener):
+            res_proxy = request_deep_analysis(session, det, None, offline_cfg)
+        self.assertTrue(res_proxy.is_error)
+        self.assertTrue(any(isinstance(h, urllib.request.ProxyHandler) and h.proxies == {} for h in seen_handlers))
+        self.assertTrue(any(isinstance(h, urllib.request.HTTPRedirectHandler) for h in seen_handlers))
+
+        # 4. Private LAN IP allowed only when AGROSCAN_ALLOW_LAN_VLM=1
+        seen_handlers.clear()
+        with (
+            patch.dict(os.environ, {"AGROSCAN_ALLOW_LAN_VLM": "1"}, clear=False),
+            patch("urllib.request.build_opener", side_effect=_spy_build_opener),
+        ):
+            lan_res = request_deep_analysis(
+                session, det, None, ConnectionSettings(ai_url="http://192.168.1.10:8000", ai_timeout_s=1)
+            )
+        self.assertTrue(lan_res.is_error)
+        self.assertTrue(lan_res.error.retryable)  # Reached network transport layer rather than policy block
+
+        # 5. HTTP 200 containing invalid UTF-8 bytes must return INVALID_RESPONSE cleanly and emit thread signal
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from agroscan.services.vlm_client import VlmAnalysisThread
+
+        class _BadUtf8Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                if length > 0:
+                    _ = self.rfile.read(length)
+                payload_bytes = b"\xff\xfe\xfd"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload_bytes)))
+                self.end_headers()
+                self.wfile.write(payload_bytes)
+
+            def log_message(self, format: str, *args) -> None:  # noqa: A002
+                return
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _BadUtf8Handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            bad_cfg = ConnectionSettings(ai_url=f"http://127.0.0.1:{srv.server_port}", ai_timeout_s=2)
+            utf8_res = request_deep_analysis(session, det, None, bad_cfg)
+            self.assertTrue(utf8_res.is_error)
+            self.assertEqual(
+                utf8_res.error.code,
+                VlmErrorCode.INVALID_RESPONSE,
+                utf8_res.error.message,
+            )
+
+            with tempfile.TemporaryDirectory() as td:
+                emitted: list[tuple[int, object]] = []
+                worker = VlmAnalysisThread()
+                worker.analysis_completed.connect(lambda tok, res: emitted.append((tok, res)))
+                app_settings = AppSettings(Path(td) / "utf8_test.ini")
+                app_settings.save(bad_cfg)
+                worker.start_request(77, session, det, None, app_settings, fallback_to_mock=False)
+                self.assertTrue(worker.wait(5000))
+                QCoreApplication.processEvents()
+                worker.deleteLater()
+                QCoreApplication.processEvents()
+                self.assertEqual(len(emitted), 1)
+                self.assertEqual(emitted[0][0], 77)
+                self.assertTrue(emitted[0][1].is_error)
+                self.assertEqual(
+                    emitted[0][1].error.code,
+                    VlmErrorCode.INVALID_RESPONSE,
+                    emitted[0][1].error.message,
+                )
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
+    def test_qwen_service_downscales_oversized_images_and_routes_non_apple_to_local_llama(self) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        # 1. Oversized 2400x1800 JPEG is downscaled to 1280x960 PNG; 640x480 JPEG stays 640x480 JPEG
+        big_buf = BytesIO()
+        Image.new("RGB", (2400, 1800), (210, 110, 30)).save(big_buf, format="JPEG")
+        big_b64 = base64.b64encode(big_buf.getvalue()).decode("ascii")
+
+        small_buf = BytesIO()
+        Image.new("RGB", (640, 480), (40, 180, 60)).save(small_buf, format="JPEG")
+        small_b64 = base64.b64encode(small_buf.getvalue()).decode("ascii")
+
+        captured: list[tuple[tuple[int, int], str]] = []
+        valid_reply = {
+            "defects": [],
+            "ocr": {"readable": False, "fields": [], "raw_text": ""},
+            "observations": ["Clean orange surface."],
+            "assessment": "No visible surface defects.",
+            "uncertainty": {"level": "low", "score": 0.15, "reasons": ["Clear frame."]},
+            "suggestion": "Proceed to human review.",
+        }
+
+        def _fake_lm(image_b64, context, lm_studio_url, model_name):
+            raw = base64.b64decode(image_b64)
+            with Image.open(BytesIO(raw)) as decoded_img:
+                captured.append((decoded_img.size, context["image_mime"]))
+            return valid_reply
+
+        with patch("server.qwen_service._call_lm_studio", side_effect=_fake_lm):
+            r_big = build_vlm_response({"image_base64": big_b64, "product_code": "ORANGE"})
+            r_small = build_vlm_response({"image_base64": small_b64, "product_code": "ORANGE"})
+        self.assertEqual(r_big["status"], "ok")
+        self.assertEqual(r_small["status"], "ok")
+        self.assertEqual(captured[0], ((1280, 960), "image/png"))
+        self.assertEqual(captured[1], ((640, 480), "image/jpeg"))
+
+        # 2. Multi-product ORANGE/BANANA routes to local llama-server with Bearer key when AGROSCAN_VLM_BACKEND=llama_br14
+        seen_auth: list[str] = []
+        seen_models: list[str] = []
+
+        class _MockLlamaHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                seen_auth.append(self.headers.get("Authorization", ""))
+                seen_models.append(body.get("model", ""))
+                resp_bytes = json.dumps({
+                    "choices": [{"message": {"content": json.dumps(valid_reply)}}]
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp_bytes)))
+                self.end_headers()
+                self.wfile.write(resp_bytes)
+
+        up_srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockLlamaHandler)
+        up_thread = threading.Thread(target=up_srv.serve_forever, daemon=True)
+        up_thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                key_file = Path(tmp) / "local-api.key"
+                key_file.write_text("local-test-bearer-999\n", encoding="utf-8")
+                env_patch = {
+                    "AGROSCAN_VLM_BACKEND": "llama_br14",
+                    "AGROSCAN_LLAMA_URL": f"http://127.0.0.1:{up_srv.server_address[1]}/v1/chat/completions",
+                    "AGROSCAN_LLAMA_KEY_FILE": str(key_file),
+                    "AGROSCAN_LLAMA_MODEL": "Qwen3-VL-4B-Instruct-Q4_K_M",
+                }
+                with patch.dict(os.environ, env_patch, clear=False):
+                    for code, name in (("ORANGE", "Orange"), ("BANANA", "Banana")):
+                        out = parse_vlm_response(build_vlm_response({
+                            "image_base64": small_b64,
+                            "product_code": code,
+                            "product_name": name,
+                        }))
+                        self.assertFalse(out.is_error)
+                        self.assertEqual(out.model, "Qwen3-VL-4B-Instruct-Q4_K_M")
+
+                    # Non-loopback URL must never receive local Bearer key
+                    res_remote = _call_lm_studio(
+                        small_b64,
+                        {"image_mime": "image/jpeg"},
+                        "http://example.com/v1/chat/completions",
+                        "Qwen3-VL-4B-Instruct-Q4_K_M",
+                    )
+                    self.assertIsNone(res_remote)
+            self.assertEqual(seen_auth, ["Bearer local-test-bearer-999", "Bearer local-test-bearer-999"])
+            self.assertEqual(seen_models, ["Qwen3-VL-4B-Instruct-Q4_K_M", "Qwen3-VL-4B-Instruct-Q4_K_M"])
+        finally:
+            up_srv.shutdown()
+            up_srv.server_close()
+
+    def test_packaging_declares_pillow_pdf_logs_corrupt_thumbnail_and_ui_button_heights(self) -> None:
+        from agroscan.models.inspection_models import EvidenceImage, InspectionRecord, QualityAssessmentResult
+        from agroscan.services.app_settings import ConnectionSettings
+        from agroscan.services.pdf_report_service import export_inspection_record_pdf
+
+        req_txt = (ROOT_DIR / "requirements.txt").read_text(encoding="utf-8").lower()
+        pyproj_txt = (ROOT_DIR / "pyproject.toml").read_text(encoding="utf-8").lower()
+        self.assertIn("pillow", req_txt)
+        self.assertIn("pillow", pyproj_txt)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            bad_ev_rel = "2026-11-28/SES-BAD/ev_01_corrupt.png"
+            bad_ev_abs = tmp_root / bad_ev_rel
+            bad_ev_abs.parent.mkdir(parents=True, exist_ok=True)
+            bad_bytes = b"CORRUPT_IMAGE_DATA_FOR_PDF_TEST"
+            bad_ev_abs.write_bytes(bad_bytes)
+
+            repo = MockRepository(seed=7)
+            session = repo.create_session(BoxCode("DH00122", 1, 6), repo.orders["DH00122"], "inspector", "S1")
+            det = DetectionResult(12, {"fresh": 12}, 0.91, is_simulated=False)
+            ass = QualityAssessmentResult(AiRecommendation.PASS, ["Within limits."], {"bruised": 0.0})
+            ev = EvidenceImage(
+                captured_at=session.started_at,
+                is_auto_capture=False,
+                relative_path=bad_ev_rel,
+                sha256=hashlib.sha256(bad_bytes).hexdigest(),
+                zone=BoxZone.TOP,
+            )
+            rec = InspectionRecord(session=session, evidence=[ev], detection=det, assessment=ass)
+            pdf_out = tmp_root / "cert.pdf"
+            cfg = ConnectionSettings(storage_path=str(tmp_root))
+            with self.assertLogs("agroscan.services.pdf_report_service", level="WARNING") as cm:
+                written = export_inspection_record_pdf(rec, output_path=pdf_out, settings=cfg)
+            self.assertTrue(written.is_file() and written.stat().st_size > 500)
+            self.assertTrue(any("corrupt" in msg.lower() or "thumbnail" in msg.lower() or "image" in msg.lower() for msg in cm.output))
+
+            page = LiveInspectionPage(AppSettings(tmp_root / "ui.ini"), demo=True)
+            try:
+                self.assertGreaterEqual(page.btn_import.maximumHeight(), 36)
+                self.assertGreaterEqual(page.btn_import.minimumHeight(), 36)
+            finally:
+                page.clear_session()
+                page.deleteLater()
 
 
 if __name__ == "__main__":

@@ -8,9 +8,10 @@ from __future__ import annotations
 
 from datetime import datetime
 import hashlib
+import logging
 from pathlib import Path
 from typing import Optional, Sequence, Union
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, escape as xml_escape
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -39,10 +40,12 @@ from agroscan.services.app_settings import AppSettings, ConnectionSettings
 from agroscan.services.evidence_service import resolve_evidence_path
 from agroscan.services.excel_report import write_excel_report
 from agroscan.services.summary_pdf import page_decorator, write_summary_pdf
+from agroscan.services.trend_summary_service import build_trend_aggregate_payload
 from agroscan.ui.formatting import final_result_text, fmt_datetime, fmt_percent
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_EXPORTS_DIR = REPO_ROOT / "exports"
+_LOG = logging.getLogger(__name__)
 
 _FONT_REGISTERED = False
 _BODY_FONT = "Helvetica"
@@ -660,10 +663,21 @@ def export_inspection_record_pdf(
             img_path = resolve_evidence_path(ev, settings=settings)
             if img_path is not None and img_path.is_file():
                 try:
-                    rl_img = RLImage(str(img_path), width=75 * mm, height=52 * mm, kind="proportional")
+                    rl_img = RLImage(
+                        str(img_path),
+                        width=75 * mm,
+                        height=52 * mm,
+                        kind="proportional",
+                        lazy=0,
+                    )
+                    _ = (rl_img.imageWidth, rl_img.imageHeight)
                     embedded_flowables.append(rl_img)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _LOG.warning(
+                        "Skipping unreadable or corrupt evidence thumbnail %s in PDF export: %s",
+                        img_path,
+                        exc,
+                    )
 
         story.append(
             _wrap_table(
@@ -701,6 +715,7 @@ def export_summary_report_pdf(
     title: str = "Quality Inspection Report",
     filter_description: str = "All Products & Dates",
     snapshot: Optional[DatabaseReportSnapshot] = None,
+    trend_summary: str = "",
     settings: Optional[Union[AppSettings, ConnectionSettings]] = None,
 ) -> Path:
     """Generate the detailed aggregate PDF report (charts, tables, inspection cards)."""
@@ -712,8 +727,15 @@ def export_summary_report_pdf(
         target = Path(output_path)
         target.parent.mkdir(parents=True, exist_ok=True)
     return write_summary_pdf(
-        snapshot or _fallback_snapshot(records, summaries), records, target,
-        title, filter_description, body_font, bold_font, settings,
+        snapshot or _fallback_snapshot(records, summaries),
+        records,
+        target,
+        title,
+        filter_description,
+        body_font,
+        bold_font,
+        settings,
+        trend_summary=trend_summary,
     )
 
 
@@ -722,6 +744,7 @@ def export_report_excel(
     summaries: Sequence[OrderSummary],
     output_path: Optional[Union[Path, str]] = None,
     snapshot: Optional[DatabaseReportSnapshot] = None,
+    trend_summary: str = "",
     filter_description: str = "All Products & Dates",
 ) -> Path:
     """Export the statistics workbook (Dashboard, Inspections, Lots, Evidence)."""
@@ -736,4 +759,12 @@ def export_report_excel(
         f"Generated {fmt_datetime(datetime.now())}   |   Filter: {filter_description}"
         f"   |   Source: {snap.backend_mode}"
     )
-    return write_excel_report(snap, target, subtitle)
+    extra_trend_payload = build_trend_aggregate_payload(records, summaries) if (trend_summary or "").strip() else None
+    return write_excel_report(
+        snap,
+        target,
+        subtitle,
+        trend_summary=trend_summary,
+        filter_description=filter_description,
+        trend_payload=extra_trend_payload,
+    )

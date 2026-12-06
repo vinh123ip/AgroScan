@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import atexit
 from datetime import date, timedelta
+import logging
 from pathlib import Path
+import threading
 from typing import Optional, Union
+import weakref
 
-from PySide6.QtCore import QDate, Qt, Signal
+from PySide6.QtCore import QDate, QEvent, QEventLoop, QObject, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDateEdit,
     QFileDialog,
@@ -16,6 +21,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QWidget,
 )
@@ -26,12 +32,19 @@ from agroscan.models.inspection_models import (
     OrderSummary,
     ReviewerDecision,
 )
+from agroscan.services.app_settings import AppSettings
 from agroscan.services.i18n import language_manager, tr
 from agroscan.services.mock_repository import MockRepository
 from agroscan.services.pdf_report_service import (
     DEFAULT_EXPORTS_DIR,
     export_report_excel,
     export_summary_report_pdf,
+)
+from agroscan.services.trend_summary_service import (
+    TrendAggregatePayload,
+    TrendSummaryResult,
+    build_trend_aggregate_payload,
+    generate_english_trend_summary,
 )
 from agroscan.ui.components.analytics_charts import (
     AnalyticsCard,
@@ -48,17 +61,94 @@ from agroscan.ui.components.page_layout import PageHeader, ScrollPage, SectionCa
 from agroscan.ui.formatting import fmt_datetime
 
 
+_LOG = logging.getLogger(__name__)
+_ATEXIT_SHUTTING_DOWN = False
+_ACTIVE_TREND_WORKERS_LOCK = threading.Lock()
+_ACTIVE_TREND_WORKERS: weakref.WeakSet["_TrendSummaryWorker"] = weakref.WeakSet()
+
+
+def _shutdown_active_trend_workers() -> None:
+    """Ensure all background trend workers are disconnected, joined, and unparented before exit."""
+    global _ATEXIT_SHUTTING_DOWN
+    _ATEXIT_SHUTTING_DOWN = True
+    with _ACTIVE_TREND_WORKERS_LOCK:
+        workers = list(_ACTIVE_TREND_WORKERS)
+    for worker in workers:
+        for sig in (worker.summary_completed, worker.finished):
+            try:
+                sig.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+        try:
+            if worker.isRunning() and QThread.currentThread() != worker:
+                if not worker.wait(10000):
+                    _LOG.warning("_TrendSummaryWorker did not stop within 10s during exit cleanup")
+            worker.setParent(None)
+        except RuntimeError:
+            pass
+
+
+atexit.register(_shutdown_active_trend_workers)
+
+
+class _TrendSummaryWorker(QThread):
+    """Background worker so optional local LLM trend generation never blocks the UI."""
+
+    summary_completed = Signal(int, object)  # (generation, TrendSummaryResult)
+
+    def __init__(
+        self,
+        generation: int,
+        payload: TrendAggregatePayload,
+        endpoint_url: Optional[str] = None,
+        timeout_s: float = 8.0,
+        settings: Optional[AppSettings] = None,
+        parent: Optional[QObject] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._generation = generation
+        self._payload = payload
+        self._endpoint_url = endpoint_url
+        self._timeout_s = timeout_s
+        self._settings = settings
+        with _ACTIVE_TREND_WORKERS_LOCK:
+            _ACTIVE_TREND_WORKERS.add(self)
+
+    def run(self) -> None:
+        result = generate_english_trend_summary(
+            self._payload,
+            endpoint_url=self._endpoint_url,
+            timeout_s=self._timeout_s,
+            settings=self._settings,
+        )
+        self.summary_completed.emit(self._generation, result)
+
+
 class ReportsPage(ScrollPage):
     """Database Design v1.2 KPI reports, 15-table schema counts, daily stats, and PDF/Excel export."""
 
     report_exported = Signal(str, str)  # (format, file_path)
+    trend_summary_finished = Signal(int, object)  # (generation, TrendSummaryResult)
 
-    def __init__(self, repo: MockRepository, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        repo: MockRepository,
+        parent: Optional[QWidget] = None,
+        settings: Optional[AppSettings] = None,
+    ) -> None:
         super().__init__("ReportsPage", parent)
         self._repo = repo
+        self._settings = settings
         self._filtered_records: list[InspectionRecord] = []
         self._filtered_summaries: list[OrderSummary] = []
         self._snapshot: Optional[DatabaseReportSnapshot] = None
+        self._trend_endpoint_url: Optional[str] = None
+        self._trend_generation: int = 0
+        self._trend_state: str = "idle"
+        self._trend_summary_text: str = ""
+        self._trend_warning_text: str = ""
+        self._active_trend_workers: list[_TrendSummaryWorker] = []
+        self._last_filter_signature: Optional[tuple[object, ...]] = None
         self._init_ui()
         language_manager().language_changed.connect(self.retranslate_ui)
         self.refresh()
@@ -185,6 +275,48 @@ class ReportsPage(ScrollPage):
         self.progress_card.body.addWidget(self.progress_chart)
         self.body.addWidget(self.progress_card)
 
+        # Optional Local AI Trend Summary (English)
+        self.trend_summary_card = SectionCard("Optional Local AI Trend Summary (English)")
+        trend_top = QHBoxLayout()
+        trend_top.setSpacing(12)
+
+        self.trend_status_badge = QLabel("Idle")
+        self.trend_status_badge.setObjectName("StatusBadge")
+        self.trend_status_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.trend_meta_label = QLabel("")
+        self.trend_meta_label.setObjectName("HintLabel")
+        self.trend_meta_label.setWordWrap(True)
+
+        self.btn_generate_summary = QPushButton("Generate English Summary")
+        self.btn_generate_summary.setObjectName("SecondaryButton")
+        self.btn_generate_summary.setFixedHeight(38)
+        self.btn_generate_summary.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        trend_top.addWidget(self.trend_status_badge)
+        trend_top.addWidget(self.trend_meta_label, 1)
+        trend_top.addWidget(self.btn_generate_summary)
+        self.trend_summary_card.body.addLayout(trend_top)
+
+        self.trend_warning_label = QLabel("")
+        self.trend_warning_label.setObjectName("WarningNote")
+        self.trend_warning_label.setWordWrap(True)
+        self.trend_warning_label.hide()
+        self.trend_summary_card.body.addWidget(self.trend_warning_label)
+
+        self.trend_summary_preview = QPlainTextEdit()
+        self.trend_summary_preview.setObjectName("NotesField")
+        self.trend_summary_preview.setReadOnly(True)
+        self.trend_summary_preview.setMinimumHeight(88)
+        self.trend_summary_preview.setMaximumHeight(140)
+        self.trend_summary_preview.setPlaceholderText(
+            "Click 'Generate English Summary' to draft an English quality trend summary "
+            "for the active filter using local AI (with verified deterministic fallback)."
+        )
+        self.trend_summary_card.body.addWidget(self.trend_summary_preview)
+        self._apply_trend_ui_state("idle")
+        self.body.addWidget(self.trend_summary_card)
+
         # 1. Lot & Order Sampling Summaries (DB v1.2)
         self.order_card = SectionCard(tr("reports.lot_summary_section"))
         self.order_table = DataTable(
@@ -234,12 +366,13 @@ class ReportsPage(ScrollPage):
         self.body.addWidget(self.history_card)
         self.body.addStretch()
 
-        self.product_combo.currentIndexChanged.connect(lambda _: self.refresh())
-        self.start_date_edit.dateChanged.connect(lambda _: self._sync_range_pills())
-        self.end_date_edit.dateChanged.connect(lambda _: self._sync_range_pills())
+        self.product_combo.currentIndexChanged.connect(self._on_filter_changed)
+        self.start_date_edit.dateChanged.connect(self._on_filter_changed)
+        self.end_date_edit.dateChanged.connect(self._on_filter_changed)
         self.range_pills.selection_changed.connect(self._on_range_preset_selected)
         self.quality_mode_pills.selection_changed.connect(self.quality_chart.set_mode)
         self.btn_refresh.clicked.connect(self.refresh)
+        self.btn_generate_summary.clicked.connect(self._on_generate_summary_clicked)
         self.btn_export_pdf.clicked.connect(self._on_export_pdf_clicked)
         self.btn_export_excel.clicked.connect(self._on_export_excel_clicked)
 
@@ -569,6 +702,300 @@ class ReportsPage(ScrollPage):
         )
         self.export_table.fit_height_to_rows(min_height=120, max_height=240)
 
+        # Invalidate/reset optional AI trend summary when filter or filtered scope changes.
+        filter_sig = (
+            prod_code or "ALL",
+            start.isoformat(),
+            end.isoformat(),
+            tuple(
+                (
+                    r.session_id,
+                    r.status.value,
+                    r.review.decision.value if r.review is not None else "",
+                )
+                for r in self._filtered_records
+            ),
+            len(self._filtered_summaries),
+        )
+        filter_changed = (
+            self._last_filter_signature is not None
+            and filter_sig != self._last_filter_signature
+        )
+        self._last_filter_signature = filter_sig
+
+        if len(self._filtered_records) == 0:
+            if self._trend_state != "empty" or filter_changed:
+                self._reset_trend_summary_state(empty=True)
+        elif filter_changed or self._trend_state == "empty":
+            self._reset_trend_summary_state(empty=False)
+
+    def _set_trend_badge(self, text: str, tone: str) -> None:
+        self.trend_status_badge.setText(text)
+        self.trend_status_badge.setProperty("tone", tone)
+        self.trend_status_badge.style().unpolish(self.trend_status_badge)
+        self.trend_status_badge.style().polish(self.trend_status_badge)
+
+    def _apply_trend_ui_state(
+        self,
+        state: str,
+        *,
+        meta: str = "",
+        warning: str = "",
+    ) -> None:
+        self._trend_state = state
+        if state == "empty":
+            self._set_trend_badge("Empty", "info")
+            self.trend_meta_label.setText(
+                meta or "No inspection sessions match the active filter."
+            )
+            self.trend_warning_label.hide()
+            self.trend_warning_label.setText("")
+            self.btn_generate_summary.setEnabled(True)
+        elif state == "loading":
+            self._set_trend_badge("Loading", "info")
+            self.trend_meta_label.setText(
+                meta or "Generating English trend summary via local AI..."
+            )
+            self.trend_warning_label.hide()
+            self.trend_warning_label.setText("")
+            self.btn_generate_summary.setEnabled(False)
+        elif state == "fallback_warning":
+            self._set_trend_badge("Fallback Warning", "warning")
+            self.trend_meta_label.setText(
+                meta or "Deterministic fallback active · Numbers verified"
+            )
+            self._trend_warning_text = (
+                warning or "Local AI unavailable; using verified deterministic summary."
+            )
+            self.trend_warning_label.setText(self._trend_warning_text)
+            self.trend_warning_label.show()
+            self.btn_generate_summary.setEnabled(True)
+        elif state == "verified":
+            self._set_trend_badge("Verified AI Summary", "good")
+            self.trend_meta_label.setText(
+                meta or "Local AI English summary · Numbers verified"
+            )
+            self.trend_warning_label.hide()
+            self.trend_warning_label.setText("")
+            self.btn_generate_summary.setEnabled(True)
+        else:
+            self._trend_state = "idle"
+            self._set_trend_badge("Idle", "")
+            self.trend_meta_label.setText(
+                meta or "Ready to generate an optional local English trend summary."
+            )
+            self.trend_warning_label.hide()
+            self.trend_warning_label.setText("")
+            self.btn_generate_summary.setEnabled(True)
+
+    def _reset_trend_summary_state(self, *, empty: bool) -> None:
+        self._trend_generation += 1
+        self._trend_summary_text = ""
+        self._trend_warning_text = ""
+        self.trend_summary_preview.setPlainText("")
+        self._apply_trend_ui_state("empty" if empty else "idle")
+
+    @Slot()
+    def _on_filter_changed(self, *_args: object) -> None:
+        self.refresh()
+
+    @Slot()
+    def _on_generate_summary_clicked(self) -> None:
+        self.generate_trend_summary_async()
+
+    def set_trend_endpoint_url(self, endpoint_url: Optional[str]) -> None:
+        """Configure an optional local LLM URL override for this page."""
+        self._trend_endpoint_url = endpoint_url
+
+    def set_trend_summary_text(
+        self,
+        text: str,
+        *,
+        state: str = "verified",
+        warning: str = "",
+    ) -> None:
+        """Set trend summary text and UI state explicitly (useful for tests/automation)."""
+        cleaned = (text or "").strip()
+        self._trend_generation += 1
+        self._trend_summary_text = cleaned
+        self._trend_warning_text = warning.strip()
+        self.trend_summary_preview.setPlainText(cleaned)
+        if not cleaned:
+            self._apply_trend_ui_state(
+                "empty" if len(self._filtered_records) == 0 else "idle"
+            )
+        else:
+            self._apply_trend_ui_state(state, warning=self._trend_warning_text)
+
+    def trend_summary_text(self) -> str:
+        """Return the active verified English trend summary text for exports."""
+        return self._trend_summary_text
+
+    def trend_summary_state(self) -> str:
+        """Return current UI state: idle, empty, loading, fallback_warning, or verified."""
+        return self._trend_state
+
+    def current_trend_payload(self) -> TrendAggregatePayload:
+        """Build the aggregate payload matching the page's current filter."""
+        prod_code: Optional[str] = self.product_combo.currentData()
+        start, end = self._current_date_range()
+        return build_trend_aggregate_payload(
+            self._filtered_records,
+            self._filtered_summaries,
+            product_code=prod_code or "ALL",
+            start_date=start.isoformat(),
+            end_date=end.isoformat(),
+        )
+
+    def generate_trend_summary_async(
+        self,
+        endpoint_url: Optional[str] = None,
+        timeout_s: float = 8.0,
+    ) -> int:
+        """Start background English trend summary generation and return generation id."""
+        self._trend_generation += 1
+        generation = self._trend_generation
+        payload = self.current_trend_payload()
+        self._trend_summary_text = ""
+        self._trend_warning_text = ""
+        self.trend_summary_preview.setPlainText("")
+        self._apply_trend_ui_state("loading")
+
+        resolved_url = endpoint_url if endpoint_url is not None else self._trend_endpoint_url
+        worker = _TrendSummaryWorker(
+            generation=generation,
+            payload=payload,
+            endpoint_url=resolved_url,
+            timeout_s=timeout_s,
+            settings=self._settings,
+            parent=None,
+        )
+        self._active_trend_workers.append(worker)
+        worker.summary_completed.connect(self._on_trend_summary_completed)
+        worker.finished.connect(self._on_trend_worker_finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+        return generation
+
+    @Slot()
+    def _on_trend_worker_finished(self) -> None:
+        worker = self.sender()
+        if isinstance(worker, _TrendSummaryWorker):
+            if worker in self._active_trend_workers:
+                self._active_trend_workers.remove(worker)
+
+    def _on_trend_summary_completed(
+        self,
+        generation: int,
+        result: TrendSummaryResult,
+    ) -> None:
+        if generation != self._trend_generation:
+            return
+        if result.source == "local_llm":
+            self._trend_summary_text = result.text_en
+            self.trend_summary_preview.setPlainText(result.text_en)
+            meta = (
+                f"Source: Local AI ({result.model or 'local-llm'})"
+                f" · {result.latency_ms} ms · Numbers verified"
+            )
+            self._apply_trend_ui_state("verified", meta=meta)
+        elif result.source == "deterministic_fallback":
+            self._trend_summary_text = result.text_en
+            self.trend_summary_preview.setPlainText(result.text_en)
+            meta = f"Source: Deterministic fallback · {result.latency_ms} ms · Numbers verified"
+            self._apply_trend_ui_state(
+                "fallback_warning",
+                meta=meta,
+                warning=result.warning,
+            )
+        else:
+            self._trend_summary_text = ""
+            self.trend_summary_preview.setPlainText(result.text_en)
+            self._apply_trend_ui_state(
+                "empty",
+                meta="No inspection sessions matched the active filter (0 network calls).",
+            )
+        self.trend_summary_finished.emit(generation, result)
+
+    def wait_for_trend_summary(self, timeout_ms: int = 5000) -> bool:
+        """Block via local QEventLoop until active trend generation completes or times out."""
+        if self._trend_state != "loading":
+            return True
+        loop = QEventLoop(self)
+        completed = {"done": False}
+
+        def _on_done(_gen: int, _res: object) -> None:
+            completed["done"] = True
+            loop.quit()
+
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.timeout.connect(loop.quit)
+        self.trend_summary_finished.connect(_on_done)
+        try:
+            timer.start(max(50, timeout_ms))
+            if self._trend_state == "loading":
+                loop.exec()
+        finally:
+            timer.stop()
+            try:
+                self.trend_summary_finished.disconnect(_on_done)
+            except (RuntimeError, TypeError):
+                pass
+        return completed["done"] or self._trend_state != "loading"
+
+    def shutdown(self, wait_ms: int = 5000) -> None:
+        """Disconnect active worker signals and join running background QThreads."""
+        self._trend_generation += 1
+        app = QApplication.instance()
+        for worker in list(self._active_trend_workers):
+            for sig, slot in (
+                (worker.summary_completed, self._on_trend_summary_completed),
+                (worker.finished, self._on_trend_worker_finished),
+                (worker.finished, worker.deleteLater),
+            ):
+                try:
+                    sig.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
+            try:
+                if worker.isRunning() and QThread.currentThread() != worker:
+                    worker.wait(wait_ms)
+                still_running = bool(worker.isRunning())
+            except RuntimeError:
+                still_running = False
+
+            if still_running:
+                if (
+                    not _ATEXIT_SHUTTING_DOWN
+                    and app is not None
+                    and not QApplication.closingDown()
+                ):
+                    try:
+                        worker.finished.connect(worker.deleteLater)
+                    except (RuntimeError, TypeError):
+                        pass
+                continue
+
+            try:
+                worker.setParent(None)
+                if (
+                    not _ATEXIT_SHUTTING_DOWN
+                    and app is not None
+                    and not QApplication.closingDown()
+                ):
+                    worker.deleteLater()
+            except RuntimeError:
+                pass
+            if worker in self._active_trend_workers:
+                self._active_trend_workers.remove(worker)
+        if (
+            not _ATEXIT_SHUTTING_DOWN
+            and app is not None
+            and not QApplication.closingDown()
+        ):
+            QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
     def export_pdf_to(self, output_path: Optional[Union[Path, str]] = None) -> Path:
         """Programmatic PDF export (also called by UI button)."""
         filter_desc = self._filter_description()
@@ -578,6 +1005,7 @@ class ReportsPage(ScrollPage):
             output_path=output_path,
             filter_description=filter_desc,
             snapshot=self._snapshot,
+            trend_summary=self._trend_summary_text,
         )
         if hasattr(self._repo, "record_export"):
             self._repo.record_export("PDF (DB v1.2)", str(out), filter_desc)
@@ -595,6 +1023,7 @@ class ReportsPage(ScrollPage):
             summaries=self._filtered_summaries,
             output_path=output_path,
             snapshot=self._snapshot,
+            trend_summary=self._trend_summary_text,
             filter_description=filter_desc,
         )
         if hasattr(self._repo, "record_export"):
@@ -630,6 +1059,10 @@ class ReportsPage(ScrollPage):
             self.export_excel_to(path)
         except Exception as exc:
             QMessageBox.critical(self, "Excel Export Failed", f"Could not export Excel:\n{exc}")
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self.shutdown()
+        super().closeEvent(event)
 
     def showEvent(self, event) -> None:  # noqa: N802
         self.refresh()

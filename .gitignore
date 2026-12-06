@@ -197,5 +197,9 @@ models_ai/
 ONNX/
 settings.ini
 
+# Node.js & Temporary Scratch
+node_modules/
+.tmp/
+
 # JetBrains IDE
 .idea/

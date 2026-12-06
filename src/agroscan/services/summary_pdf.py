@@ -357,6 +357,8 @@ def write_summary_pdf(
     body_font: str,
     bold_font: str,
     settings: Optional[Union[AppSettings, ConnectionSettings]] = None,
+    *,
+    trend_summary: str = "",
 ) -> Path:
     r = _Report(body_font, bold_font)
     stats = rc.build_stats(snapshot)
@@ -489,6 +491,11 @@ def write_summary_pdf(
         [26 * mm, 13 * mm, 19 * mm, 25 * mm, 99 * mm],
         empty="No evidence images in this scope.",
     ))
+
+    cleaned_summary = (trend_summary or "").strip()
+    if cleaned_summary:
+        story += r.section_title(9, "Optional Local English Trend Summary")
+        story.append(r.p(cleaned_summary, r.body))
 
     digest = hashlib.sha256("|".join(
         [*(f'{a["inspection_id"]}:{rc.outcome_of(a)}' for a in attempts),

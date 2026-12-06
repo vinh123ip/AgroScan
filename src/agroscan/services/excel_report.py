@@ -26,12 +26,19 @@ def _fill(color: str) -> PatternFill:
     return PatternFill(start_color=color, end_color=color, fill_type="solid")
 
 
+def _sanitize_excel_cell(value: object) -> object:
+    if isinstance(value, str) and value and value[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{value}"
+    return value
+
+
 def _put(ws: Worksheet, row: int, col: int, value: object, *, bold: bool = False,
          size: int = 10, color: str = rc.INK, fill: Optional[str] = None,
          align: str = "left", number_format: Optional[str] = None,
          border: bool = True, wrap: bool = False):
-    cell = ws.cell(row=row, column=col, value=value)
-    if isinstance(value, str) and value.startswith("="):
+    safe_value = _sanitize_excel_cell(value)
+    cell = ws.cell(row=row, column=col, value=safe_value)
+    if isinstance(safe_value, str) and safe_value.startswith(("=", "'")):
         cell.data_type = "s"  # imported text must never run as a formula
     cell.font = Font(name=FONT, size=size, bold=bold, color=color)
     cell.alignment = Alignment(horizontal=align, vertical="center", wrap_text=wrap)
@@ -232,7 +239,15 @@ def _dashboard(ws: Worksheet, stats: rc.ReportStats, subtitle: str) -> None:
     _print_setup(ws)
 
 
-def write_excel_report(snapshot: DatabaseReportSnapshot, target: Path, subtitle: str) -> Path:
+def write_excel_report(
+    snapshot: DatabaseReportSnapshot,
+    target: Path,
+    subtitle: str,
+    *,
+    trend_summary: str = "",
+    filter_description: str = "All Products & Dates",
+    trend_payload=None,
+) -> Path:
     wb = openpyxl.Workbook()
     _dashboard(wb.active, rc.build_stats(snapshot), subtitle)
 
@@ -287,6 +302,29 @@ def write_excel_report(snapshot: DatabaseReportSnapshot, target: Path, subtitle:
         ],
         formats={5: _DATE_FORMAT}, centered={2, 3, 5},
     )
+
+    cleaned_summary = (trend_summary or "").strip()
+    if cleaned_summary and trend_payload is not None:
+        ws_ai = wb.create_sheet("AI Trend Summary")
+        _banner(ws_ai, "AI TREND SUMMARY", subtitle, 2)
+        _header_row(ws_ai, 4, ["Metric", "Value"])
+        ai_rows: list[list[object]] = [
+            ["Filter Scope", (filter_description or "").strip() or "All Products & Dates"],
+            ["Total Orders", trend_payload.total_orders],
+            ["Total Sessions", trend_payload.total_sessions],
+            ["Reviewed Sessions", trend_payload.reviewed_sessions],
+            ["Passed Boxes", trend_payload.passed_boxes],
+            ["Failed Boxes", trend_payload.failed_boxes],
+            ["Pending Boxes", trend_payload.pending_boxes],
+            ["Pass Rate", f"{trend_payload.pass_rate_pct:.1f}%"],
+            ["English Trend Summary", cleaned_summary],
+        ]
+        for idx, row_vals in enumerate(ai_rows):
+            _body_row(ws_ai, 5 + idx, row_vals, idx, {}, set())
+        summary_cell = ws_ai.cell(row=5 + len(ai_rows) - 1, column=2)
+        summary_cell.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+        _widths(ws_ai, [28, 84])
+        _print_setup(ws_ai)
 
     wb.active = 0
     wb.save(str(target))
