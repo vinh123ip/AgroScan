@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -40,9 +41,9 @@ from agroscan.models.inspection_models import (
 )
 from agroscan.services.i18n import language_manager, tr
 from agroscan.services.mock_repository import MockRepository
-from agroscan.ui.components.evidence_viewer_dialog import _BackdropDialogBase
 from agroscan.ui.components.page_layout import KeyValueGrid, ScrollPage
 from agroscan.ui.components.qr_label_dialog import QrLabelDialog
+from agroscan.ui.components.qr_scan_dialog import QrScanDialog
 from agroscan.ui.pages.catalog_page import describe_rules
 
 _RETAIL_BARCODE_RE = re.compile(r"^\d{8,14}$")
@@ -386,117 +387,6 @@ class _OrderSuggestPopup(QFrame):
     def _on_row_clicked(self, code: str) -> None:
         self.hide()
         self.order_selected.emit(code)
-
-
-# ---------------------------------------------------------------------------
-# Quick Box QR Scan Dimmed-Backdrop Dialog
-# ---------------------------------------------------------------------------
-
-
-class _QuickQrScanDialog(_BackdropDialogBase):
-    """Compact centered popup for scanning a sample crate QR to auto-fill & load its Order."""
-
-    open_demo_requested = Signal()
-
-    def __init__(self, parent: Optional[QWidget] = None, *, is_demo: bool = False) -> None:
-        super().__init__(parent, dim_alpha=185)
-        self._payload = ""
-        self._is_demo = is_demo
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(24, 24, 24, 24)
-        root.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        card = QFrame()
-        card.setObjectName("FormCard")
-        card.setFixedWidth(520)
-        self._central_widget = card
-
-        body = QVBoxLayout(card)
-        body.setContentsMargins(24, 22, 24, 22)
-        body.setSpacing(14)
-
-        top = QHBoxLayout()
-        top.setSpacing(12)
-        badge = QFrame()
-        badge.setObjectName("OrderCubeBadge")
-        badge.setFixedSize(42, 42)
-        b_lay = QVBoxLayout(badge)
-        b_lay.setContentsMargins(0, 0, 0, 0)
-        b_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ic = QLabel()
-        ic.setPixmap(_make_qr_pixmap(24, "#1D4ED8"))
-        b_lay.addWidget(ic)
-        top.addWidget(badge)
-
-        titles = QVBoxLayout()
-        titles.setSpacing(2)
-        title_lbl = QLabel(tr("intake.quick_qr.title"))
-        title_lbl.setObjectName("SectionTitle")
-        sub_lbl = QLabel(tr("intake.quick_qr.subtitle"))
-        sub_lbl.setObjectName("HintLabel")
-        sub_lbl.setWordWrap(True)
-        titles.addWidget(title_lbl)
-        titles.addWidget(sub_lbl)
-        top.addLayout(titles, 1)
-        body.addLayout(top)
-
-        self.qr_input = QLineEdit()
-        self.qr_input.setObjectName("FormField")
-        self.qr_input.setPlaceholderText(tr("intake.quick_qr.placeholder"))
-        self.qr_input.setClearButtonEnabled(True)
-        self.qr_input.returnPressed.connect(self._on_accept)
-        body.addWidget(self.qr_input)
-
-        footer = QHBoxLayout()
-        footer.setSpacing(10)
-        if self._is_demo:
-            self.btn_demo = QPushButton(tr("intake.quick_qr.open_demo"))
-            self.btn_demo.setObjectName("SecondaryButton")
-            self.btn_demo.setFixedHeight(38)
-            self.btn_demo.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.btn_demo.clicked.connect(self._on_open_demo)
-            footer.addWidget(self.btn_demo)
-        footer.addStretch()
-
-        btn_cancel = QPushButton(tr("intake.quick_qr.cancel"))
-        btn_cancel.setObjectName("SecondaryButton")
-        btn_cancel.setFixedHeight(38)
-        btn_cancel.setMinimumWidth(90)
-        btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_cancel.clicked.connect(self.reject)
-
-        btn_ok = QPushButton(tr("intake.quick_qr.confirm"))
-        btn_ok.setObjectName("PrimaryButton")
-        btn_ok.setFixedHeight(38)
-        btn_ok.setMinimumWidth(130)
-        btn_ok.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_ok.clicked.connect(self._on_accept)
-
-        footer.addWidget(btn_cancel)
-        footer.addWidget(btn_ok)
-        body.addLayout(footer)
-        root.addWidget(card)
-
-    @property
-    def payload(self) -> str:
-        return self._payload
-
-    def showEvent(self, event) -> None:  # noqa: N802 — Qt override
-        super().showEvent(event)
-        QTimer.singleShot(0, self.qr_input.setFocus)
-
-    def _on_accept(self) -> None:
-        text = self.qr_input.text().strip()
-        if not text:
-            self.qr_input.setFocus()
-            return
-        self._payload = text
-        self.accept()
-
-    def _on_open_demo(self) -> None:
-        self.reject()
-        self.open_demo_requested.emit()
 
 
 # ---------------------------------------------------------------------------
@@ -889,6 +779,15 @@ class BoxIntakePage(ScrollPage):
         sep3.setFixedHeight(24)
         qr_row.addWidget(sep3)
 
+        self.working_on_label = QLabel("")
+        self.working_on_label.setObjectName("IntakeQrLabel")
+        qr_row.addWidget(self.working_on_label)
+
+        sep4 = QFrame()
+        sep4.setObjectName("IntakeVertSep")
+        sep4.setFixedHeight(24)
+        qr_row.addWidget(sep4)
+
         self.scan_box_label = QLabel(tr("intake.scan_box_label"))
         self.scan_box_label.setObjectName("IntakeQrLabel")
         qr_row.addWidget(self.scan_box_label)
@@ -899,6 +798,14 @@ class BoxIntakePage(ScrollPage):
         self.scan_field.setPlaceholderText(tr("intake.scan_box_placeholder"))
         self.scan_field.setClearButtonEnabled(True)
         qr_row.addWidget(self.scan_field, 1)
+
+        self.btn_scan_cam = QPushButton()
+        self.btn_scan_cam.setObjectName("SecondaryButton")
+        self.btn_scan_cam.setIcon(QIcon(_make_qr_pixmap(18, "#1E3A8A")))
+        self.btn_scan_cam.setFixedSize(40, 36)
+        self.btn_scan_cam.setToolTip(tr("intake.scan_cam_tip"))
+        self.btn_scan_cam.setCursor(Qt.CursorShape.PointingHandCursor)
+        qr_row.addWidget(self.btn_scan_cam)
         order_layout.addWidget(self.qr_scan_bar)
 
         # 2d. Box List Container
@@ -955,6 +862,7 @@ class BoxIntakePage(ScrollPage):
         self.order_code_field.textChanged.connect(self._on_order_field_edited)
         self.btn_find_order.clicked.connect(self._on_find_order_clicked)
         self.btn_qr_scan.clicked.connect(self._on_open_quick_qr_scan)
+        self.btn_scan_cam.clicked.connect(self._on_scan_cam_clicked)
         self.btn_qr_preview.clicked.connect(self._on_open_qr_demo_dialog)
 
         self.btn_order_details.clicked.connect(self._toggle_order_details)
@@ -1128,6 +1036,7 @@ class BoxIntakePage(ScrollPage):
         self.btn_qr_preview.setText(tr("intake.qr_demo_btn"))
         self.scan_box_label.setText(tr("intake.scan_box_label"))
         self.scan_field.setPlaceholderText(tr("intake.scan_box_placeholder"))
+        self.btn_scan_cam.setToolTip(tr("intake.scan_cam_tip"))
         self.col_box_lbl.setText(tr("intake.col.box_code"))
         self.col_status_lbl.setText(tr("intake.col.status"))
         self.col_action_lbl.setText(tr("intake.col.action"))
@@ -1420,6 +1329,7 @@ class BoxIntakePage(ScrollPage):
     def _render_order_card(self, order: Order) -> None:
         product = order.product
         self.order_heading_label.setText(tr("intake.order_heading", code=order.order_code))
+        self.working_on_label.setText(tr("intake.working_on", order=order.order_code))
         self.order_sub_label.setText(f"{order.supplier}  ·  {product.name}")
 
         if order.expected_quantity is not None:
@@ -1522,13 +1432,79 @@ class BoxIntakePage(ScrollPage):
         self._suggest_popup.hide()
         self.load_order(text)
 
-    def _on_open_quick_qr_scan(self) -> None:
+    def _is_box_payload(self, text: str) -> bool:
+        """Scan filter: a crate label, not some other QR (e.g. a web link) seen by the camera."""
+        return "://" not in text and _looks_like_box_qr_payload(text, self._repo.orders)
+
+    def _run_scan_dialog(self) -> str:
+        """Show the camera / import-from-file scan dialog; return the scanned text ('' if cancelled)."""
         self._suggest_popup.hide()
-        dialog = _QuickQrScanDialog(parent=self, is_demo=self._is_demo)
+        dialog = QrScanDialog(parent=self, is_demo=self._is_demo, payload_filter=self._is_box_payload)
         dialog.open_demo_requested.connect(self._on_open_qr_demo_dialog)
-        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.payload:
-            self.load_code(dialog.payload, auto_open_session=False)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        payload = dialog.payload if accepted else ""
         dialog.deleteLater()
+        return payload
+
+    def _on_open_quick_qr_scan(self) -> None:
+        """Top "QR Scan" button: opens the order that contains the scanned box (any order)."""
+        payload = self._run_scan_dialog()
+        if payload:
+            self.load_code(payload, auto_open_session=False)
+
+    def _on_scan_cam_clicked(self) -> None:
+        """Camera button in the order card: keep scanning boxes of the order being worked on."""
+        payload = self._run_scan_dialog()
+        if payload:
+            self.scan_in_current_order(payload)
+
+    def _current_order_complete(self) -> bool:
+        """True when every sampled box of the loaded order has been inspected (pending, passed or failed)."""
+        order = self._order
+        if order is None or not order.sampled_boxes:
+            return False
+        for number in order.sampled_boxes:
+            state = self._box_state_info(order, BoxCode(order.order_code, number, order.total_boxes))[0]
+            if state in ("uninspected", "reinspect", "in_progress", "draft_locked"):
+                return False
+        return True
+
+    def _confirm_switch_order(self, current_code: str, new_code: str) -> bool:
+        """Ask whether to leave the current order for the order of a scanned box (default: stay)."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(tr("intake.switch_order.title"))
+        box.setText(tr("intake.switch_order.text", new=new_code, current=current_code))
+        switch_btn = box.addButton(tr("intake.switch_order.switch", new=new_code), QMessageBox.ButtonRole.AcceptRole)
+        stay_btn = box.addButton(tr("intake.switch_order.stay", current=current_code), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(stay_btn)
+        box.exec()
+        return box.clickedButton() is switch_btn
+
+    def scan_in_current_order(self, raw: str) -> bool:
+        """Scan a box while an order is open.
+
+        A box of the same order is simply selected. A box of another order asks before switching,
+        unless the current order has no sampled box left to inspect (then it switches directly).
+        Returns False when the scan was declined or could not be resolved.
+        """
+        if self._order is None:
+            return self.load_code(raw, auto_open_session=False)
+        cleaned = _strip_invisible(raw)
+        try:
+            _box, resolved = self._repo.resolve_box(self._expand_short_box_input(cleaned))
+        except ValueError:
+            return self.load_code(raw, auto_open_session=False)   # shows the usual scan error
+        current_code = self._order.order_code
+        if (
+            resolved.order_code != current_code
+            and not self._current_order_complete()
+            and not self._confirm_switch_order(current_code, resolved.order_code)
+        ):
+            self.scan_field.clear()
+            self.scan_field.setFocus()
+            return False
+        return self.load_code(raw, auto_open_session=False)
 
     def _on_open_qr_demo_dialog(self) -> None:
         """Open QR / Barcode generator & USB scanner simulator (available in ``--demo`` mode)."""
@@ -1579,7 +1555,7 @@ class BoxIntakePage(ScrollPage):
         self._last_hw_scan_code = normalized
         self._last_hw_scan_ts = now
         # Do NOT auto-switch to Camera Feed — load Order & select box, require manual button click
-        self.load_code(raw, auto_open_session=False)
+        self.scan_in_current_order(raw)
 
     def _request_start_box(self, box_code: BoxCode) -> None:
         if self._starting_session or self._order is None:
