@@ -7,7 +7,7 @@ GRANT USAGE ON ALL SEQUENCES IN SCHEMA agroscan TO agro_user;
 GRANT INSERT, UPDATE ON agroscan.users, agroscan.products TO agro_user;
 GRANT INSERT ON agroscan.inspection_profiles, agroscan.quality_rules,
     agroscan.orders, agroscan.lots, agroscan.boxes, agroscan.audit_logs TO agro_user;
-GRANT DELETE ON agroscan.products, agroscan.inspection_profiles,
+GRANT DELETE ON agroscan.users, agroscan.products, agroscan.inspection_profiles,
     agroscan.quality_rules TO agro_user;
 GRANT UPDATE ON agroscan.inspections TO agro_user;
 GRANT UPDATE (id) ON agroscan.lots, agroscan.inspection_profiles TO agro_user;

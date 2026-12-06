@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QWidget,
 )
@@ -25,7 +26,7 @@ from agroscan.ui.components.page_layout import PageHeader, ScrollPage, SectionCa
 
 
 class UsersPage(ScrollPage):
-    """Admin account directory: create/edit users, change passwords, and enable/disable access."""
+    """Admin account directory: create/edit users, change passwords, disable and delete accounts."""
 
     users_changed = Signal()
 
@@ -114,16 +115,19 @@ class UsersPage(ScrollPage):
         self.btn_new.setObjectName("SecondaryButton")
         self.btn_toggle_active = QPushButton("Toggle Active / Disable")
         self.btn_toggle_active.setObjectName("SecondaryButton")
+        self.btn_delete = QPushButton("Delete User")
+        self.btn_delete.setObjectName("DangerButton")
         self.btn_save = QPushButton("Save Account")
         self.btn_save.setObjectName("PrimaryButton")
 
-        for btn in (self.btn_new, self.btn_toggle_active, self.btn_save):
+        for btn in (self.btn_new, self.btn_toggle_active, self.btn_delete, self.btn_save):
             btn.setFixedHeight(42)
             btn.setMinimumWidth(115)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
         actions.addWidget(self.btn_new)
         actions.addWidget(self.btn_toggle_active)
+        actions.addWidget(self.btn_delete)
         actions.addStretch()
         actions.addWidget(self.btn_save)
         editor_card.body.addLayout(actions)
@@ -133,6 +137,7 @@ class UsersPage(ScrollPage):
         self.users_table.itemSelectionChanged.connect(self._on_selection_changed)
         self.btn_new.clicked.connect(self._on_new_user)
         self.btn_toggle_active.clicked.connect(self._on_toggle_active)
+        self.btn_delete.clicked.connect(self._on_delete_user)
         self.btn_save.clicked.connect(self._on_save_user)
 
     def refresh(self) -> None:
@@ -151,6 +156,7 @@ class UsersPage(ScrollPage):
         )
         if users and self.users_table.currentRow() < 0:
             self.users_table.selectRow(0)
+        self._update_delete_button()
 
     def _on_selection_changed(self) -> None:
         user: Optional[User] = self.users_table.selected_payload()
@@ -162,9 +168,24 @@ class UsersPage(ScrollPage):
         self.role_combo.setCurrentIndex(max(0, idx))
         self.active_checkbox.setChecked(user.is_active)
         self.password_field.clear()
+        self._update_delete_button()
+
+    def _is_current_user(self, user: User) -> bool:
+        return (
+            self._current_user is not None
+            and user.username.lower() == self._current_user.username.lower()
+        )
+
+    def _update_delete_button(self) -> None:
+        user: Optional[User] = self.users_table.selected_payload()
+        has_selection = bool(self.users_table.selectionModel().selectedRows())
+        self.btn_delete.setEnabled(
+            has_selection and user is not None and not self._is_current_user(user)
+        )
 
     def _on_new_user(self) -> None:
         self.users_table.clearSelection()
+        self._update_delete_button()
         self.username_field.clear()
         self.display_name_field.clear()
         self.role_combo.setCurrentIndex(1)  # Inspector default
@@ -209,6 +230,37 @@ class UsersPage(ScrollPage):
         self.status_label.setText(f"✔  Account '{saved.username}' ({saved.role.value}) saved.")
         self.users_changed.emit()
         return saved
+
+    def delete_account(self, username: str) -> None:
+        """Delete an account from the Repository (DB) and AuthService."""
+        name = username.strip().lower()
+        actor = self._current_user.username if self._current_user is not None else ""
+        self._repo.delete_user(name, actor=actor)
+        if self._auth is not None and not isinstance(self._repo, PostgresRepository):
+            self._auth.delete_user(name)
+        self.users_table.setCurrentCell(-1, -1)
+        self.refresh()
+        self._on_selection_changed()
+        self.status_label.setText(f"✔  Account '{name}' deleted.")
+        self.users_changed.emit()
+
+    def _on_delete_user(self) -> None:
+        user: Optional[User] = self.users_table.selected_payload()
+        if user is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Delete User",
+            f"Permanently delete account '{user.username}'? This cannot be undone.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.delete_account(user.username)
+        except ValueError as exc:
+            self.status_label.setText(f"⚠  {exc}")
 
     def _on_save_user(self) -> None:
         try:
