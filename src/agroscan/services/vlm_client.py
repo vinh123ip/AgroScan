@@ -18,13 +18,14 @@ import urllib.error
 import urllib.request
 import uuid
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QBuffer, QIODevice, QThread, Qt, Signal
 from PySide6.QtGui import QImage
 
 from agroscan.models.inspection_models import DetectionResult, InspectionSession
 from agroscan.models.vlm_models import (
     SCHEMA_VERSION,
     model_analysis,
+    normalize_vlm_findings,
     VlmAnalysis,
     VlmErrorCode,
     VlmSchemaError,
@@ -33,6 +34,17 @@ from agroscan.models.vlm_models import (
 from agroscan.services import mock_ai
 from agroscan.services.app_settings import AppSettings, ConnectionSettings
 from agroscan.services.evidence_service import encode_qimage_bytes
+from agroscan.services.vlm_config import (
+    AUTO_MODEL_VALUE,
+    DEFAULT_JPEG_QUALITY,
+    DEFAULT_MAX_IMAGE_DIM,
+    discover_lm_studio_model,
+    is_auto_model,
+    resolve_effective_lm_studio_model,
+    resolve_vlm_config,
+)
+
+DEFAULT_LM_STUDIO_MODEL = AUTO_MODEL_VALUE
 
 
 def _extract_json_block(text: str) -> Optional[dict[str, Any]]:
@@ -55,18 +67,46 @@ def _extract_json_block(text: str) -> Optional[dict[str, Any]]:
         return None
 
 
-def _encode_image_base64(image: Optional[Union[QImage, bytes, bytearray]]) -> str:
+def _encode_image_for_vlm(
+    image: Optional[Union[QImage, bytes, bytearray]],
+    *,
+    max_dim: int = DEFAULT_MAX_IMAGE_DIM,
+    jpeg_quality: int = DEFAULT_JPEG_QUALITY,
+) -> tuple[str, str]:
+    """Encode an in-memory copy of ``image`` sized for local VLM inference (never mutates evidence)."""
     if image is None:
-        return ""
+        return "", "image/png"
     if isinstance(image, QImage):
         if image.isNull():
-            return ""
-        raw = encode_qimage_bytes(image, "PNG")
-    elif isinstance(image, (bytes, bytearray)):
+            return "", "image/png"
+        scaled = image
+        if max_dim > 0 and (image.width() > max_dim or image.height() > max_dim):
+            scaled = image.scaled(
+                max_dim,
+                max_dim,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        buf = QBuffer()
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        saved = scaled.save(buf, "JPG", max(50, min(95, int(jpeg_quality))))
+        raw = bytes(buf.data()) if saved else b""
+        buf.close()
+        if raw:
+            return base64.b64encode(raw).decode("ascii"), "image/jpeg"
+        return base64.b64encode(encode_qimage_bytes(scaled, "PNG")).decode("ascii"), "image/png"
+    if isinstance(image, (bytes, bytearray)):
         raw = bytes(image)
-    else:
-        return ""
-    return base64.b64encode(raw).decode("ascii")
+        if not raw:
+            return "", "image/png"
+        mime = "image/jpeg" if raw.startswith(b"\xff\xd8\xff") else "image/png"
+        return base64.b64encode(raw).decode("ascii"), mime
+    return "", "image/png"
+
+
+def _encode_image_base64(image: Optional[Union[QImage, bytes, bytearray]]) -> str:
+    b64, _ = _encode_image_for_vlm(image)
+    return b64
 
 
 def _build_analyze_url(base_url: str) -> tuple[str, bool]:
@@ -112,42 +152,56 @@ def request_deep_analysis(
         else (settings or ConnectionSettings())
     )
     effective_timeout = float(timeout_s if timeout_s is not None else cfg.ai_timeout_s)
+    vlm_cfg = resolve_vlm_config(cfg)
     endpoint_url, is_openai_chat = _build_analyze_url(cfg.ai_url)
     req_id = f"req-{session.session_id.lower()}-{uuid.uuid4().hex[:6]}"
-    image_b64 = _encode_image_base64(image)
+    image_b64, image_mime = _encode_image_for_vlm(
+        image,
+        max_dim=vlm_cfg.max_image_dim,
+        jpeg_quality=vlm_cfg.jpeg_quality,
+    )
 
     started = time.perf_counter()
-    if is_openai_chat:
-        # Direct call to LM Studio /v1/chat/completions
-        prompt = (
-            "Return ONLY a JSON object with fields: defects (list),observations (list of str), "
-            "assessment (str), suggestion (str), ocr ({readable, fields, raw_text}), "
-            "uncertainty ({level, score, reasons}). Use English and report only visible evidence. "
-            f"Context: Box={session.box_code.text}, Product={session.product.name}, "
-            f"Supplier={session.order.supplier}, Counts={detection.class_counts}."
-        )
-        content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
-        if image_b64:
-            content.append(
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"data:image/png;base64,{image_b64}"},
-                }
+    target_model = (
+        resolve_effective_lm_studio_model(endpoint_url, vlm_cfg.model)
+        if is_openai_chat
+        else vlm_cfg.model
+    )
+
+    def _build_payload(model_id: str) -> dict[str, Any]:
+        if is_openai_chat:
+            # Direct call to LM Studio /v1/chat/completions
+            prompt = (
+                "Return ONLY a valid JSON object with fields: defects (list of {defect_class, count, severity: minor|major|critical, confidence: 0..1, description}), "
+                "observations (list of str), assessment (str), suggestion (str), "
+                "ocr ({readable: bool, fields: [{key, value, confidence: 0..1}], raw_text}), "
+                "uncertainty ({level: low|medium|high, score: 0..1, reasons}). Use English and report only visible evidence. "
+                f"Context: Box={session.box_code.text}, Product={session.product.name}, "
+                f"Supplier={session.order.supplier}, Counts={detection.class_counts}."
             )
-        payload: dict[str, Any] = {
-            "model": "qwen2.5-vl",
-            "temperature": 0.2,
-            "max_tokens": 500,
-            "messages": [{"role": "user", "content": content}],
-        }
-    else:
-        payload = {
+            content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+            if image_b64:
+                content.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{image_mime};base64,{image_b64}"},
+                    }
+                )
+            return {
+                "model": model_id,
+                "temperature": 0.2,
+                "max_tokens": vlm_cfg.max_tokens,
+                "messages": [{"role": "user", "content": content}],
+            }
+        rest_payload: dict[str, Any] = {
             "request_id": req_id,
             "session_id": session.session_id,
             "box_code": session.box_code.text,
             "product_code": session.product.code,
             "product_name": session.product.name,
             "supplier": session.order.supplier,
+            "timeout_s": effective_timeout,
+            "max_tokens": vlm_cfg.max_tokens,
             "detection": {
                 "total_objects": detection.total_objects,
                 "class_counts": detection.class_counts,
@@ -155,18 +209,36 @@ def request_deep_analysis(
             },
             "image_base64": image_b64,
         }
+        if not is_auto_model(model_id):
+            rest_payload["model"] = model_id
+        return rest_payload
 
-    req = urllib.request.Request(
-        endpoint_url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-
-    try:
+    def _send(model_id: str) -> dict[str, Any]:
+        req = urllib.request.Request(
+            endpoint_url,
+            data=json.dumps(_build_payload(model_id)).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
         with urllib.request.urlopen(req, timeout=effective_timeout) as resp:
             raw_text = resp.read().decode("utf-8")
-            decoded = json.loads(raw_text)
+            return json.loads(raw_text)
+
+    try:
+        try:
+            decoded = _send(target_model)
+        except urllib.error.HTTPError as exc:
+            if is_openai_chat and exc.code in (400, 404):
+                discovered = discover_lm_studio_model(
+                    endpoint_url, AUTO_MODEL_VALUE, force_refresh=True
+                )
+                if discovered and discovered != target_model:
+                    target_model = discovered
+                    decoded = _send(target_model)
+                else:
+                    raise
+            else:
+                raise
     except (socket.timeout, TimeoutError):
         if fallback_to_mock:
             return mock_ai.simulate_deep_analysis(
@@ -208,7 +280,8 @@ def request_deep_analysis(
                     raise ValueError("No valid JSON object in model reply.")
             except (KeyError, IndexError, TypeError, ValueError):
                 raise VlmSchemaError("Missing or invalid model JSON.") from None
-            analysis = model_analysis(findings, req_id, str(decoded.get("model") or "Qwen-VL"),
+            findings = normalize_vlm_findings(findings)
+            analysis = model_analysis(findings, req_id, str(decoded.get("model") or target_model),
                                       max(1, int((time.perf_counter() - started) * 1000)))
         else:
             analysis = parse_vlm_response(decoded)
@@ -285,7 +358,7 @@ class VlmAnalysisThread(QThread):
             image=self._image,
             settings=self._settings,
             scenario=self._scenario,
-            timeout_s=min(5.0, self._settings.ai_timeout_s) if self._fallback_to_mock else self._settings.ai_timeout_s,
+            timeout_s=self._settings.ai_timeout_s,
             fallback_to_mock=self._fallback_to_mock,
         )
         self.analysis_completed.emit(self._token, result)

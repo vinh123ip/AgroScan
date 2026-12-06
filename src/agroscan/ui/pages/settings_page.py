@@ -107,11 +107,13 @@ class ConnectionSettingsForm(QWidget):
         ai_card = SectionCard("AI Service (Qwen-VL)")
         ai_form = self._make_form()
         self.ai_url = self._make_line("e.g.  http://192.168.1.10:8000")
+        self.ai_model = self._make_line("auto  (detect loaded LM Studio model)")
         self.ai_timeout = QSpinBox()
         self.ai_timeout.setObjectName("FormSpin")
         self.ai_timeout.setRange(1, 120)
         self.ai_timeout.setSuffix("  s")
         ai_form.addRow(self._label("Service URL"), self.ai_url)
+        ai_form.addRow(self._label("Model ID"), self.ai_model)
         ai_form.addRow(self._label("Timeout"), self.ai_timeout)
         ai_card.body.addLayout(ai_form)
         ai_card.body.addLayout(self._make_test_row("ai", "Test Connection"))
@@ -240,6 +242,7 @@ class ConnectionSettingsForm(QWidget):
         self.db_name.setText(cfg.db_name)
         self.db_user.setText(cfg.db_user)
         self.ai_url.setText(cfg.ai_url)
+        self.ai_model.setText(cfg.ai_model or "auto")
         self.ai_timeout.setValue(cfg.ai_timeout_s)
         self.storage_path.setText(cfg.storage_path)
         self.station_name.setText(cfg.station_name)
@@ -256,6 +259,7 @@ class ConnectionSettingsForm(QWidget):
             db_user=self.db_user.text().strip(),
             ai_url=self.ai_url.text().strip(),
             ai_timeout_s=self.ai_timeout.value(),
+            ai_model=self.ai_model.text().strip() or "auto",
             storage_path=self.storage_path.text().strip(),
             camera_id=self._current_camera_id(),
             station_name=self.station_name.text().strip() or "STATION-01",

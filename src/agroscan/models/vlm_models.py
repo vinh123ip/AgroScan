@@ -503,6 +503,118 @@ def parse_vlm_response(payload: str | bytes | dict) -> VlmAnalysis:
     return analysis
 
 
+def normalize_vlm_findings(findings: dict) -> dict:
+    """Coerce minor small-VLM formatting omissions before strict VLM schema validation.
+
+    Strict ``parse_vlm_response`` / ``VLM_JSON_SCHEMA`` validation still runs right
+    afterward; this helper only fills benign defaults (e.g. missing ``confidence`` on
+    an OCR field, percentage strings like ``"85%"``, or severity aliases from smaller
+    3B/4B local VLMs) and drops stray top-level commentary keys so valid model
+    analyses are not discarded. Larger 7B/8B+ models returning strict JSON pass
+    through unchanged.
+    """
+    if not isinstance(findings, dict):
+        return findings
+
+    allowed_top = {"defects", "ocr", "observations", "assessment", "uncertainty", "suggestion", "warnings"}
+    out: dict[str, Any] = {k: v for k, v in findings.items() if k in allowed_top}
+
+    sev_map = {
+        "low": "minor",
+        "minor": "minor",
+        "moderate": "major",
+        "medium": "major",
+        "major": "major",
+        "high": "critical",
+        "severe": "critical",
+        "critical": "critical",
+    }
+    level_scores = {"low": 0.2, "medium": 0.5, "moderate": 0.5, "high": 0.85}
+
+    def _coerce_unit_float(val: Any, default: float = 0.5) -> float:
+        if val is None or isinstance(val, bool):
+            return default
+        if isinstance(val, (int, float)):
+            num = float(val)
+            if 1.0 < num <= 100.0:
+                num /= 100.0
+            return max(0.0, min(1.0, num))
+        if isinstance(val, str):
+            text = val.strip().lower()
+            if text in level_scores:
+                return level_scores[text]
+            is_pct = text.endswith("%")
+            cleaned = text.rstrip("%").strip()
+            try:
+                num = float(cleaned)
+                if is_pct or 1.0 < num <= 100.0:
+                    num /= 100.0
+                return max(0.0, min(1.0, num))
+            except ValueError:
+                return default
+        return default
+
+    if isinstance(out.get("defects"), list):
+        norm_defects = []
+        for item in out["defects"]:
+            if not isinstance(item, dict):
+                norm_defects.append(item)
+                continue
+            d = dict(item)
+            if "defect_class" in d:
+                d["defect_class"] = str(d["defect_class"]).strip() or "unknown"
+            if "count" not in d or d["count"] is None:
+                d["count"] = 1
+            if "severity" in d and isinstance(d["severity"], str):
+                d["severity"] = sev_map.get(d["severity"].strip().lower(), d["severity"].strip().lower())
+            elif "severity" not in d:
+                d["severity"] = "minor"
+            d["confidence"] = _coerce_unit_float(d.get("confidence"), 0.5)
+            if "description" not in d or d["description"] is None:
+                d["description"] = ""
+            norm_defects.append(d)
+        out["defects"] = norm_defects
+
+    if isinstance(out.get("ocr"), dict):
+        ocr = dict(out["ocr"])
+        ocr["readable"] = bool(ocr.get("readable", False))
+        raw_fields = ocr.get("fields")
+        norm_fields = []
+        if isinstance(raw_fields, list):
+            for field_item in raw_fields:
+                if not isinstance(field_item, dict):
+                    norm_fields.append(field_item)
+                    continue
+                f = dict(field_item)
+                if "key" in f:
+                    f["key"] = str(f["key"])
+                if "value" in f:
+                    f["value"] = str(f["value"])
+                f["confidence"] = _coerce_unit_float(f.get("confidence"), 0.5)
+                norm_fields.append(f)
+        ocr["fields"] = norm_fields
+        ocr["raw_text"] = "" if ocr.get("raw_text") is None else str(ocr["raw_text"])
+        out["ocr"] = ocr
+
+    if isinstance(out.get("uncertainty"), dict):
+        unc = dict(out["uncertainty"])
+        level = str(unc.get("level", "medium")).strip().lower()
+        if level not in ("low", "medium", "high"):
+            level = "medium"
+        unc["level"] = level
+        default_score = {"low": 0.2, "medium": 0.5, "high": 0.8}[level]
+        unc["score"] = _coerce_unit_float(unc.get("score"), default_score)
+        if "reasons" not in unc or unc["reasons"] is None:
+            unc["reasons"] = []
+        out["uncertainty"] = unc
+
+    if "observations" in out and isinstance(out["observations"], str):
+        out["observations"] = [out["observations"]]
+    if "warnings" in out and isinstance(out["warnings"], str):
+        out["warnings"] = [out["warnings"]]
+    return out
+
+
 def model_analysis(findings: dict, request_id: str, model: str, latency_ms: int) -> VlmAnalysis:
     """Validate model-authored findings with transport metadata from the workstation."""
     required = {"defects", "ocr", "observations", "assessment", "uncertainty", "suggestion"}

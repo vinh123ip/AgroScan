@@ -22,6 +22,7 @@ class ConnectionSettings:
     db_user:      str = "agroscan"
     ai_url:       str = "http://127.0.0.1:8000"
     ai_timeout_s: int = 10
+    ai_model:     str = "auto"
     storage_path: str = r"\\SERVER_IP\AgroScan_Data"
     camera_id:    str = ""            # Rỗng = camera mặc định của hệ thống
     station_name: str = "STATION-01"

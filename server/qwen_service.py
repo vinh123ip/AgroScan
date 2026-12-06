@@ -23,6 +23,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 import time
 from typing import Any
 import urllib.error
@@ -39,17 +40,28 @@ from agroscan.models.vlm_models import (  # noqa: E402
     SCHEMA_VERSION,
     VlmAnalysis,
     model_analysis,
+    normalize_vlm_findings,
     VlmErrorCode,
     VlmSchemaError,
 )
+from agroscan.services.vlm_config import (  # noqa: E402
+    AUTO_MODEL_VALUE,
+    discover_lm_studio_model,
+    is_auto_model,
+    pick_lm_studio_vision_model,
+    resolve_effective_lm_studio_model,
+    resolve_vlm_config,
+)
 
+_RUNTIME_VLM_CFG = resolve_vlm_config()
 DEFAULT_HOST = os.environ.get("AGROSCAN_VLM_HOST", "0.0.0.0")
 DEFAULT_PORT = int(os.environ.get("AGROSCAN_VLM_PORT", "8000"))
 DEFAULT_LM_STUDIO_URL = os.environ.get(
     "AGROSCAN_LM_STUDIO_URL", "http://127.0.0.1:1234/v1/chat/completions"
 )
-DEFAULT_MODEL_NAME = os.environ.get("AGROSCAN_VLM_MODEL", "Qwen2.5-VL-7B-Instruct")
-DEFAULT_UPSTREAM_TIMEOUT_S = float(os.environ.get("AGROSCAN_VLM_UPSTREAM_TIMEOUT_S", "30.0"))
+DEFAULT_MODEL_NAME = _RUNTIME_VLM_CFG.model
+DEFAULT_MAX_TOKENS = _RUNTIME_VLM_CFG.max_tokens
+DEFAULT_UPSTREAM_TIMEOUT_S = _RUNTIME_VLM_CFG.upstream_timeout_s
 DEFAULT_VLM_BACKEND = (os.environ.get("AGROSCAN_VLM_BACKEND", "lm_studio").strip().lower() or "lm_studio")
 DEFAULT_LLAMA_URL = os.environ.get(
     "AGROSCAN_LLAMA_URL", "http://127.0.0.1:18080/v1/chat/completions"
@@ -58,6 +70,10 @@ DEFAULT_LLAMA_MODEL = os.environ.get("AGROSCAN_LLAMA_MODEL", "Qwen3-VL-4B-Instru
 DEFAULT_LLAMA_KEY_FILE = os.environ.get("AGROSCAN_LLAMA_KEY_FILE", "")
 MAX_REQUEST_BYTES = 20 * 1024 * 1024
 REQUEST_READ_TIMEOUT_S = 10.0
+
+# Serialize upstream LM Studio vision calls so concurrent workstation requests do not
+# contend for limited local GPU VRAM (e.g., 4 GB RTX 3050).
+_LM_STUDIO_INFERENCE_LOCK = threading.Lock()
 
 BR14_APPLE_RULES = ("bruise", "skin_damage", "discoloration", "visible_decay")
 _OCR_PLACEHOLDERS = {"null", "none", "n/a", "na", "not_present", "unreadable", "unknown", ""}
@@ -287,6 +303,10 @@ def _call_lm_studio(
     """Query LM Studio's OpenAI-compatible `/v1/chat/completions` vision endpoint."""
     if not image_b64 or not lm_studio_url:
         return None
+    effective_timeout = float(context.get("timeout_s") or timeout_s or DEFAULT_UPSTREAM_TIMEOUT_S)
+    effective_timeout = max(5.0, min(effective_timeout, 300.0))
+    effective_max_tokens = int(context.get("max_tokens") or DEFAULT_MAX_TOKENS)
+    effective_max_tokens = max(128, min(effective_max_tokens, 2048))
     image_mime = str(context.get("image_mime") or "image/png")
     notes = str(context.get("inspection_notes") or "").strip()
     user_prompt = (
@@ -298,52 +318,81 @@ def _call_lm_studio(
     )
     if notes:
         user_prompt += f"\nCaller-provided inspection notes:\n{notes}"
-    payload = {
-        "model": model_name,
-        "temperature": 0.2,
-        "max_tokens": 600,
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": user_prompt},
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:{image_mime};base64,{image_b64}"},
-                    },
-                ],
-            },
-        ],
-    }
-    req = urllib.request.Request(
-        lm_studio_url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        host = (urllib.parse.urlsplit(lm_studio_url).hostname or "").strip().lower()
-        is_loopback = host == "localhost"
-        if not is_loopback and host:
-            try:
-                is_loopback = ipaddress.ip_address(host).is_loopback
-            except ValueError:
-                is_loopback = False
-        open_request = urllib.request.urlopen
-        if is_loopback:
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
-            open_request = opener.open
-        with open_request(req, timeout=timeout_s) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-        content = (
-            body.get("choices", [{}])[0]
-            .get("message", {})
-            .get("content", "")
+
+    def _build_request(target_model: str) -> urllib.request.Request:
+        payload = {
+            "model": target_model,
+            "temperature": 0.2,
+            "max_tokens": effective_max_tokens,
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": user_prompt},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:{image_mime};base64,{image_b64}"},
+                        },
+                    ],
+                },
+            ],
+        }
+        return urllib.request.Request(
+            lm_studio_url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
         )
-        return _extract_json_block(content)
-    except Exception:
-        return None
+
+    host = (urllib.parse.urlsplit(lm_studio_url).hostname or "").strip().lower()
+    is_loopback = host == "localhost"
+    if not is_loopback and host:
+        try:
+            is_loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            is_loopback = False
+    open_request = urllib.request.urlopen
+    if is_loopback:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
+        open_request = opener.open
+
+    with _LM_STUDIO_INFERENCE_LOCK:
+        target_model = resolve_effective_lm_studio_model(
+            lm_studio_url, model_name, open_request=open_request
+        )
+        try:
+            try:
+                with open_request(_build_request(target_model), timeout=effective_timeout) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                if exc.code in (400, 404):
+                    discovered = discover_lm_studio_model(
+                        lm_studio_url,
+                        AUTO_MODEL_VALUE,
+                        open_request=open_request,
+                        force_refresh=True,
+                    )
+                    if discovered and discovered != target_model:
+                        target_model = discovered
+                        with open_request(_build_request(target_model), timeout=effective_timeout) as resp:
+                            body = json.loads(resp.read().decode("utf-8"))
+                    else:
+                        return None
+                else:
+                    return None
+            resolved_from_body = str(body.get("model") or "").strip()
+            context["resolved_model"] = resolved_from_body or target_model
+            content = (
+                body.get("choices", [{}])[0]
+                .get("message", {})
+                .get("content", "")
+            )
+            return _extract_json_block(content)
+        except TimeoutError:
+            raise
+        except Exception:
+            return None
 
 
 def _call_llama_br14(
@@ -529,6 +578,25 @@ def build_vlm_response(
             ).to_dict()
         backend = "lm_studio"
 
+    requested_timeout = request_data.get("timeout_s")
+    upstream_timeout_s = DEFAULT_UPSTREAM_TIMEOUT_S
+    if requested_timeout is not None:
+        try:
+            upstream_timeout_s = max(5.0, min(float(requested_timeout), 300.0))
+        except (TypeError, ValueError):
+            upstream_timeout_s = DEFAULT_UPSTREAM_TIMEOUT_S
+
+    requested_max_tokens = request_data.get("max_tokens")
+    max_tokens = DEFAULT_MAX_TOKENS
+    if requested_max_tokens is not None:
+        try:
+            max_tokens = max(128, min(int(requested_max_tokens), 2048))
+        except (TypeError, ValueError):
+            max_tokens = DEFAULT_MAX_TOKENS
+
+    requested_model = str(request_data.get("model") or "").strip()
+    effective_lm_model = requested_model if requested_model and not is_auto_model(requested_model) else model_name
+
     context = {
         "box_code": box_code,
         "product_code": product_code,
@@ -537,6 +605,8 @@ def build_vlm_response(
         "class_counts": class_counts,
         "image_mime": image_mime,
         "inspection_notes": str(request_data.get("inspection_notes") or ""),
+        "timeout_s": upstream_timeout_s,
+        "max_tokens": max_tokens,
     }
     try:
         if backend == "llama_br14":
@@ -552,6 +622,7 @@ def build_vlm_response(
                 llama_url=DEFAULT_LLAMA_URL,
                 model_name=effective_model,
                 api_key=api_key,
+                timeout_s=upstream_timeout_s,
             )
             response_model = effective_model
         else:
@@ -559,17 +630,25 @@ def build_vlm_response(
                 image_b64=image_b64,
                 context=context,
                 lm_studio_url=lm_studio_url,
-                model_name=model_name,
+                model_name=effective_lm_model,
             )
-            response_model = model_name
+            response_model = str(context.get("resolved_model") or effective_lm_model or "Qwen-VL")
 
         if lm_raw is None:
             return VlmAnalysis.client_error(
                 VlmErrorCode.MODEL_ERROR, "The vision model returned no usable analysis.",
                 retryable=True, request_id=req_id,
             ).to_dict()
-        return model_analysis(lm_raw, req_id, response_model,
+        normalized = normalize_vlm_findings(lm_raw)
+        return model_analysis(normalized, req_id, response_model,
                               max(1, int((time.perf_counter() - started) * 1000))).to_dict()
+    except TimeoutError:
+        return VlmAnalysis.client_error(
+            VlmErrorCode.TIMEOUT,
+            f"Upstream vision model did not respond within {upstream_timeout_s:.0f}s.",
+            retryable=True,
+            request_id=req_id,
+        ).to_dict()
     except (VlmSchemaError, ValueError) as exc:
         return VlmAnalysis.client_error(VlmErrorCode.INVALID_RESPONSE, str(exc),
                                         retryable=True, request_id=req_id).to_dict()
