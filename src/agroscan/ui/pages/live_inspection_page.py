@@ -646,6 +646,29 @@ class LiveInspectionPage(QWidget):
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             layout.addWidget(btn)
 
+        # Unified Recoverable Error & Manual Fallback Handoff Card (3.3.5.7, US17)
+        self._last_retryable_error: Optional[str] = None
+        self.handoff_fallback_card = SectionCard(tr("handoff.error_banner_title"))
+        self.retryable_error_label = QLabel("")
+        self.retryable_error_label.setObjectName("InlineErrorLabel")
+        self.retryable_error_label.setWordWrap(True)
+        self.handoff_fallback_card.body.addWidget(self.retryable_error_label)
+        self.btn_retry_ai = QPushButton(tr("handoff.retry_btn"))
+        self.btn_retry_ai.setObjectName("SecondaryButton")
+        self.btn_retry_ai.setFixedHeight(36)
+        self.btn_retry_ai.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.handoff_fallback_card.body.addWidget(self.btn_retry_ai)
+        self.manual_reason_label = QLabel(tr("handoff.manual_reason_label"))
+        self.manual_reason_label.setObjectName("InlineFormLabel")
+        self.handoff_fallback_card.body.addWidget(self.manual_reason_label)
+        self.manual_fallback_input = QLineEdit()
+        self.manual_fallback_input.setObjectName("FormField")
+        self.manual_fallback_input.setMinimumWidth(0)
+        self.manual_fallback_input.setPlaceholderText(tr("handoff.manual_reason_placeholder"))
+        self.handoff_fallback_card.body.addWidget(self.manual_fallback_input)
+        self.handoff_fallback_card.setVisible(False)
+        layout.addWidget(self.handoff_fallback_card)
+
         # Realtime & Cumulative Batch metrics
         realtime = SectionCard("Realtime & Batch Counts")
         self.realtime_total = QLabel("—")
@@ -745,6 +768,7 @@ class LiveInspectionPage(QWidget):
         self.btn_capture.clicked.connect(self._on_capture)
         self.btn_deep.clicked.connect(self._on_deep_analysis)
         self.vlm_panel.retry_requested.connect(self._on_deep_analysis)
+        self.btn_retry_ai.clicked.connect(self._on_deep_analysis)
         self.vlm_panel.cancel_requested.connect(self._on_cancel_deep_analysis)
         self.btn_finish.clicked.connect(self._on_finish)
         self.btn_discard.clicked.connect(self._on_discard)
@@ -771,9 +795,13 @@ class LiveInspectionPage(QWidget):
         self.count_image_check.setText(tr("live.batch.mark_count"))
         self.batch_note_field.setPlaceholderText(tr("live.batch.note_placeholder"))
         self.cumulative_title_label.setText(tr("live.realtime.cumulative_key"))
+        self.btn_retry_ai.setText(tr("handoff.retry_btn"))
+        self.manual_reason_label.setText(tr("handoff.manual_reason_label"))
+        self.manual_fallback_input.setPlaceholderText(tr("handoff.manual_reason_placeholder"))
         for card, key in (
             (self.batch_card, "live.batch.title"),
             (self.coverage_card, "live.coverage.title"),
+            (self.handoff_fallback_card, "handoff.error_banner_title"),
         ):
             title_lbl = card.findChild(QLabel, "FormSectionTitle")
             if title_lbl is not None:
@@ -1114,6 +1142,10 @@ class LiveInspectionPage(QWidget):
         self._session_generation += 1
         self._capture_analysis_error = None
         self._khang_load_error = None
+        self._last_retryable_error = None
+        self.retryable_error_label.clear()
+        self.manual_fallback_input.clear()
+        self.handoff_fallback_card.setVisible(False)
         self._failed_evidence_items.clear()
 
         self._session = session
@@ -1242,6 +1274,17 @@ class LiveInspectionPage(QWidget):
                 ),
             )
         )
+        manual_reason = self.manual_fallback_input.text().strip()
+        if manual_reason:
+            audit.append(
+                AuditEvent(
+                    action="Manual Fallback Recorded",
+                    actor=self._session.inspector,
+                    role="Inspector",
+                    timestamp=datetime.now(),
+                    details=manual_reason,
+                )
+            )
         record = InspectionRecord(
             session=self._session,
             evidence=list(self._evidence),
@@ -1249,6 +1292,8 @@ class LiveInspectionPage(QWidget):
             assessment=assessment,
             deep_analysis=self._deep_analysis,
             audit_trail=audit,
+            manual_fallback_reason=manual_reason,
+            retryable_error=self._last_retryable_error,
         )
         return record
 
@@ -1417,6 +1462,10 @@ class LiveInspectionPage(QWidget):
         self._session_generation += 1
         self._capture_analysis_error = None
         self._khang_load_error = None
+        self._last_retryable_error = None
+        self.retryable_error_label.clear()
+        self.manual_fallback_input.clear()
+        self.handoff_fallback_card.setVisible(False)
         self._failed_evidence_items.clear()
         self._session = None
         self._evidence.clear()
@@ -2113,6 +2162,34 @@ class LiveInspectionPage(QWidget):
             return
         self._deep_analysis = None if result.is_error else result
         self.vlm_panel.set_analysis(result, self._expected_label_values())
+        if result.is_error and result.error is not None:
+            self.set_retryable_error(
+                f"[{result.error.code.value}] {result.error.message}",
+                retryable=result.error.retryable,
+                suggested_manual_reason=(
+                    f"VLM {result.error.code.value} — manual visual inspection fallback"
+                ),
+            )
+        else:
+            self._last_retryable_error = None
+            self.retryable_error_label.clear()
+            if not self.manual_fallback_input.text().strip():
+                self.handoff_fallback_card.setVisible(False)
+
+    def set_retryable_error(
+        self,
+        message: str,
+        *,
+        retryable: bool = True,
+        suggested_manual_reason: str = "",
+    ) -> None:
+        """Surface a unified retryable error & manual fallback banner (3.3.5.7)."""
+        self._last_retryable_error = message
+        self.retryable_error_label.setText(f"⚠  {message}")
+        self.btn_retry_ai.setVisible(bool(retryable))
+        if suggested_manual_reason and not self.manual_fallback_input.text().strip():
+            self.manual_fallback_input.setText(suggested_manual_reason)
+        self.handoff_fallback_card.setVisible(True)
 
     def _expected_label_values(self) -> dict[str, str]:
         """Giá trị theo đơn hàng để panel đánh dấu nhãn OCR khác khai báo (chỉ hiển thị)."""

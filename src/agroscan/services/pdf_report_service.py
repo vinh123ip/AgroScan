@@ -31,6 +31,7 @@ from agroscan.models.inspection_models import (
     BoxCode,
     DatabaseReportSnapshot,
     InspectionRecord,
+    LotDecisionRecord,
     OrderSummary,
     ReviewerDecision,
     SessionStatus,
@@ -38,6 +39,8 @@ from agroscan.models.inspection_models import (
 from agroscan.services.app_settings import AppSettings, ConnectionSettings
 from agroscan.services.evidence_service import resolve_evidence_path
 from agroscan.services.excel_report import write_excel_report
+from agroscan.services.signed_lot_pdf import write_signed_lot_pdf
+from agroscan.services.signing_service import compute_file_sha256
 from agroscan.services.summary_pdf import page_decorator, write_summary_pdf
 from agroscan.ui.formatting import final_result_text, fmt_datetime, fmt_percent
 
@@ -694,6 +697,25 @@ def export_inspection_record_pdf(
     return target
 
 
+def export_signed_lot_pdf(
+    decision: LotDecisionRecord,
+    output_path: Optional[Union[Path, str]] = None,
+    *,
+    exporter: str = "system",
+) -> tuple[Path, str]:
+    """Generate an English Signed-Lot PDF for one verified decision and return ``(path, sha256)``."""
+    body_font, bold_font = _ensure_unicode_font()
+    if output_path is None:
+        DEFAULT_EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        safe_order = str(decision.order_code).replace(":", "_").replace("/", "_")
+        safe_lot = str(decision.lot_code).replace(":", "_").replace("/", "_")
+        target = DEFAULT_EXPORTS_DIR / f"SignedLot_{safe_order}_{safe_lot}_v{decision.version}.pdf"
+    else:
+        target = Path(output_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+    return write_signed_lot_pdf(decision, target, body_font, bold_font, exporter=exporter)
+
+
 def export_summary_report_pdf(
     records: Sequence[InspectionRecord],
     summaries: Sequence[OrderSummary],
@@ -723,6 +745,11 @@ def export_report_excel(
     output_path: Optional[Union[Path, str]] = None,
     snapshot: Optional[DatabaseReportSnapshot] = None,
     filter_description: str = "All Products & Dates",
+    *,
+    date_range: str = "All dates",
+    exporter: str = "system",
+    report_version: str = "v1.2",
+    include_trend_summary: bool = True,
 ) -> Path:
     """Export the statistics workbook (Dashboard, Inspections, Lots, Evidence)."""
     if output_path is None:
@@ -734,6 +761,15 @@ def export_report_excel(
     snap = snapshot or _fallback_snapshot(records, summaries)
     subtitle = (
         f"Generated {fmt_datetime(datetime.now())}   |   Filter: {filter_description}"
-        f"   |   Source: {snap.backend_mode}"
+        f"   |   Exporter: {exporter}   |   Source: {snap.backend_mode}"
     )
-    return write_excel_report(snap, target, subtitle)
+    return write_excel_report(
+        snap,
+        target,
+        subtitle,
+        date_range=date_range,
+        filter_summary=filter_description,
+        exporter=exporter,
+        report_version=report_version,
+        include_trend_summary=include_trend_summary,
+    )

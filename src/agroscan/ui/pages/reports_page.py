@@ -8,6 +8,7 @@ from typing import Optional, Union
 
 from PySide6.QtCore import QDate, Qt, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDateEdit,
     QFileDialog,
@@ -23,16 +24,20 @@ from PySide6.QtWidgets import (
 from agroscan.models.inspection_models import (
     DatabaseReportSnapshot,
     InspectionRecord,
+    LotDecisionRecord,
     OrderSummary,
     ReviewerDecision,
 )
+from agroscan.models.user_models import User
 from agroscan.services.i18n import language_manager, tr
 from agroscan.services.mock_repository import MockRepository
 from agroscan.services.pdf_report_service import (
     DEFAULT_EXPORTS_DIR,
     export_report_excel,
+    export_signed_lot_pdf,
     export_summary_report_pdf,
 )
+from agroscan.services.signing_service import compute_file_sha256
 from agroscan.ui.components.analytics_charts import (
     AnalyticsCard,
     ChartPillToggle,
@@ -53,15 +58,25 @@ class ReportsPage(ScrollPage):
 
     report_exported = Signal(str, str)  # (format, file_path)
 
-    def __init__(self, repo: MockRepository, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        repo: MockRepository,
+        current_user: Optional[User] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__("ReportsPage", parent)
         self._repo = repo
+        self._current_user = current_user
         self._filtered_records: list[InspectionRecord] = []
         self._filtered_summaries: list[OrderSummary] = []
+        self._signed_decisions: list[LotDecisionRecord] = []
         self._snapshot: Optional[DatabaseReportSnapshot] = None
         self._init_ui()
         language_manager().language_changed.connect(self.retranslate_ui)
         self.refresh()
+
+    def _exporter_name(self) -> str:
+        return self._current_user.username if self._current_user is not None else "system"
 
     def _init_ui(self) -> None:
         self.header = PageHeader(
@@ -129,6 +144,31 @@ class ReportsPage(ScrollPage):
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             row2.addWidget(btn)
         self.filter_card.body.addLayout(row2)
+
+        row3 = QHBoxLayout()
+        row3.setSpacing(10)
+        self.signed_lot_lbl = QLabel(tr("reports.signed_lot_label"))
+        self.signed_lot_lbl.setObjectName("InlineFormLabel")
+        self.signed_lot_combo = QComboBox()
+        self.signed_lot_combo.setObjectName("FormCombo")
+        self.signed_lot_combo.setMinimumWidth(0)
+        self.signed_lot_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.signed_lot_combo.setMinimumContentsLength(6)
+        self.btn_export_signed_pdf = QPushButton(tr("reports.export_signed_pdf"))
+        self.btn_export_signed_pdf.setObjectName("PrimaryButton")
+        self.btn_export_signed_pdf.setFixedHeight(38)
+        self.btn_export_signed_pdf.setMinimumWidth(0)
+        self.btn_export_signed_pdf.setCursor(Qt.CursorShape.PointingHandCursor)
+        row3.addWidget(self.signed_lot_lbl)
+        row3.addWidget(self.signed_lot_combo, 1)
+        row3.addWidget(self.btn_export_signed_pdf)
+        self.filter_card.body.addLayout(row3)
+
+        self.include_trend_check = QCheckBox(tr("reports.include_trend"))
+        self.include_trend_check.setChecked(True)
+        self.filter_card.body.addWidget(self.include_trend_check)
 
         self.status_label = QLabel("")
         self.status_label.setObjectName("HintLabel")
@@ -229,7 +269,9 @@ class ReportsPage(ScrollPage):
 
         # 4. Export History
         self.history_card = SectionCard(tr("reports.history_section"))
-        self.export_table = DataTable(["Exported At", "Format", "File Path", "Filter Applied"])
+        self.export_table = DataTable(
+            ["Exported At", "Format", "Exporter", "Version", "File SHA-256", "File Path", "Filter Applied"]
+        )
         self.history_card.body.addWidget(self.export_table)
         self.body.addWidget(self.history_card)
         self.body.addStretch()
@@ -242,6 +284,7 @@ class ReportsPage(ScrollPage):
         self.btn_refresh.clicked.connect(self.refresh)
         self.btn_export_pdf.clicked.connect(self._on_export_pdf_clicked)
         self.btn_export_excel.clicked.connect(self._on_export_excel_clicked)
+        self.btn_export_signed_pdf.clicked.connect(self._on_export_signed_pdf_clicked)
 
     def _populate_products(self) -> None:
         current = self.product_combo.currentData()
@@ -289,6 +332,9 @@ class ReportsPage(ScrollPage):
         self.btn_refresh.setText(tr("reports.apply_filter"))
         self.btn_export_excel.setText(tr("reports.export_excel"))
         self.btn_export_pdf.setText(tr("reports.export_pdf"))
+        self.signed_lot_lbl.setText(tr("reports.signed_lot_label"))
+        self.btn_export_signed_pdf.setText(tr("reports.export_signed_pdf"))
+        self.include_trend_check.setText(tr("reports.include_trend"))
 
         for card, key in (
             (self.filter_card, "reports.filter_card"),
@@ -327,8 +373,32 @@ class ReportsPage(ScrollPage):
         prod_text = prod_code if prod_code else "All Products"
         return f"{prod_text} ({start.isoformat()} to {end.isoformat()})"
 
+    def _populate_signed_lots(self) -> None:
+        current = self.signed_lot_combo.currentData()
+        self.signed_lot_combo.blockSignals(True)
+        self.signed_lot_combo.clear()
+        self._signed_decisions = (
+            self._repo.list_lot_decisions()
+            if hasattr(self._repo, "list_lot_decisions")
+            else []
+        )
+        if not self._signed_decisions:
+            self.signed_lot_combo.addItem(tr("reports.no_signed_lots"), userData=None)
+        else:
+            for dec in self._signed_decisions:
+                status_tag = "Verified" if dec.verified else "UNVERIFIED"
+                label = (
+                    f"{dec.order_code} / {dec.lot_code} v{dec.version} · "
+                    f"{dec.outcome.upper()} ({dec.signer}) [{status_tag}]"
+                )
+                self.signed_lot_combo.addItem(label, userData=dec.decision_id)
+        idx = self.signed_lot_combo.findData(current)
+        self.signed_lot_combo.setCurrentIndex(max(0, idx))
+        self.signed_lot_combo.blockSignals(False)
+
     def refresh(self) -> None:
         self._populate_products()
+        self._populate_signed_lots()
         prod_code: Optional[str] = self.product_combo.currentData()
         start, end = self._current_date_range()
 
@@ -559,51 +629,178 @@ class ReportsPage(ScrollPage):
         self.daily_table.set_rows(daily_rows)
         self.daily_table.fit_height_to_rows(min_height=130, max_height=260)
 
-        # 4. Export history
-        history = getattr(self._repo, "export_history", [])
-        self.export_table.set_rows(
-            [
-                [fmt_datetime(ts), fmt, path, flt]
-                for ts, fmt, path, flt in history
-            ]
-        )
+        # 4. Export history (with exporter, version & file SHA-256)
+        audit_entries = getattr(self._repo, "export_audit_entries", None)
+        if audit_entries:
+            self.export_table.set_rows(
+                [
+                    [
+                        fmt_datetime(e.exported_at),
+                        e.fmt,
+                        e.exporter,
+                        e.version,
+                        (e.file_sha256[:16] + "…") if e.file_sha256 else "—",
+                        e.file_path,
+                        e.filter_summary,
+                    ]
+                    for e in audit_entries
+                ]
+            )
+        else:
+            history = getattr(self._repo, "export_history", [])
+            self.export_table.set_rows(
+                [
+                    [fmt_datetime(ts), fmt, "system", "v1.2", "—", path, flt]
+                    for ts, fmt, path, flt in history
+                ]
+            )
         self.export_table.fit_height_to_rows(min_height=120, max_height=240)
+
+    def export_signed_lot_pdf_to(
+        self,
+        output_path: Optional[Union[Path, str]] = None,
+        decision: Optional[LotDecisionRecord] = None,
+    ) -> tuple[Path, str]:
+        """Export an English Signed-Lot PDF for a verified signed decision and record SHA-256 audit."""
+        target_dec = decision
+        if target_dec is None:
+            dec_id = self.signed_lot_combo.currentData()
+            target_dec = next((d for d in self._signed_decisions if d.decision_id == dec_id), None)
+        exporter = self._exporter_name()
+        if target_dec is None:
+            msg = "No signed lot decision selected; unsigned lots cannot be exported as Signed-Lot PDF."
+            if hasattr(self._repo, "record_export_error"):
+                self._repo.record_export_error("Signed-Lot PDF (EN)", "unsigned", msg, exporter=exporter)
+            raise ValueError(msg)
+        lot_ref = f"{target_dec.order_code}/{target_dec.lot_code}"
+        version_tag = f"lot_v{target_dec.version}"
+        try:
+            out, file_sha = export_signed_lot_pdf(target_dec, output_path=output_path, exporter=exporter)
+        except Exception as exc:
+            if hasattr(self._repo, "record_export_error"):
+                self._repo.record_export_error(
+                    "Signed-Lot PDF (EN)", lot_ref, str(exc),
+                    exporter=exporter, version=version_tag, lot_code=lot_ref,
+                )
+            raise
+        if hasattr(self._repo, "record_export"):
+            self._repo.record_export(
+                "Signed-Lot PDF (EN)",
+                str(out),
+                f"{lot_ref} ({version_tag})",
+                exporter=exporter,
+                version=version_tag,
+                file_sha256=file_sha,
+                lot_code=lot_ref,
+            )
+        self.status_label.setText(f"✔  Exported Signed-Lot PDF to {out}  [SHA-256: {file_sha[:16]}…]")
+        self.status_label.setVisible(True)
+        self.refresh()
+        self.report_exported.emit("SIGNED_LOT_PDF", str(out))
+        return out, file_sha
 
     def export_pdf_to(self, output_path: Optional[Union[Path, str]] = None) -> Path:
         """Programmatic PDF export (also called by UI button)."""
         filter_desc = self._filter_description()
-        out = export_summary_report_pdf(
-            records=self._filtered_records,
-            summaries=self._filtered_summaries,
-            output_path=output_path,
-            filter_description=filter_desc,
-            snapshot=self._snapshot,
-        )
+        exporter = self._exporter_name()
+        try:
+            out = export_summary_report_pdf(
+                records=self._filtered_records,
+                summaries=self._filtered_summaries,
+                output_path=output_path,
+                filter_description=filter_desc,
+                snapshot=self._snapshot,
+            )
+            file_sha = compute_file_sha256(out)
+        except Exception as exc:
+            if hasattr(self._repo, "record_export_error"):
+                self._repo.record_export_error("PDF (DB v1.2)", filter_desc, str(exc), exporter=exporter)
+            raise
         if hasattr(self._repo, "record_export"):
-            self._repo.record_export("PDF (DB v1.2)", str(out), filter_desc)
-        self.status_label.setText(f"✔  Exported PDF report to {out}")
+            self._repo.record_export(
+                "PDF (DB v1.2)",
+                str(out),
+                filter_desc,
+                exporter=exporter,
+                version="report_v1.2",
+                file_sha256=file_sha,
+            )
+        self.status_label.setText(f"✔  Exported PDF report to {out}  [SHA-256: {file_sha[:16]}…]")
         self.status_label.setVisible(True)
         self.refresh()
         self.report_exported.emit("PDF", str(out))
         return out
 
-    def export_excel_to(self, output_path: Optional[Union[Path, str]] = None) -> Path:
+    def export_excel_to(
+        self,
+        output_path: Optional[Union[Path, str]] = None,
+        *,
+        include_trend_summary: Optional[bool] = None,
+    ) -> Path:
         """Programmatic Excel export (also called by UI button)."""
         filter_desc = self._filter_description()
-        out = export_report_excel(
-            records=self._filtered_records,
-            summaries=self._filtered_summaries,
-            output_path=output_path,
-            snapshot=self._snapshot,
-            filter_description=filter_desc,
+        start, end = self._current_date_range()
+        date_range = f"{start.isoformat()} to {end.isoformat()}"
+        exporter = self._exporter_name()
+        include_trend = (
+            self.include_trend_check.isChecked()
+            if include_trend_summary is None
+            else bool(include_trend_summary)
         )
+        try:
+            out = export_report_excel(
+                records=self._filtered_records,
+                summaries=self._filtered_summaries,
+                output_path=output_path,
+                snapshot=self._snapshot,
+                filter_description=filter_desc,
+                date_range=date_range,
+                exporter=exporter,
+                report_version="excel_v1.2",
+                include_trend_summary=include_trend,
+            )
+            file_sha = compute_file_sha256(out)
+        except Exception as exc:
+            if hasattr(self._repo, "record_export_error"):
+                self._repo.record_export_error("Excel (.xlsx, DB v1.2)", filter_desc, str(exc), exporter=exporter)
+            raise
         if hasattr(self._repo, "record_export"):
-            self._repo.record_export("Excel (.xlsx, DB v1.2)", str(out), filter_desc)
-        self.status_label.setText(f"✔  Exported Excel report to {out}")
+            self._repo.record_export(
+                "Excel (.xlsx, DB v1.2)",
+                str(out),
+                filter_desc,
+                exporter=exporter,
+                version="excel_v1.2",
+                file_sha256=file_sha,
+            )
+        self.status_label.setText(f"✔  Exported Excel report to {out}  [SHA-256: {file_sha[:16]}…]")
         self.status_label.setVisible(True)
         self.refresh()
         self.report_exported.emit("EXCEL", str(out))
         return out
+
+    def _on_export_signed_pdf_clicked(self) -> None:
+        dec_id = self.signed_lot_combo.currentData()
+        target_dec = next((d for d in self._signed_decisions if d.decision_id == dec_id), None)
+        if target_dec is None:
+            try:
+                self.export_signed_lot_pdf_to(decision=None)
+            except ValueError as exc:
+                QMessageBox.warning(self, "Signed-Lot PDF Blocked", str(exc))
+            return
+        DEFAULT_EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        default_file = str(
+            DEFAULT_EXPORTS_DIR / f"SignedLot_{target_dec.order_code}_{target_dec.lot_code}_v{target_dec.version}.pdf"
+        )
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export English Signed-Lot PDF", default_file, "PDF Files (*.pdf)"
+        )
+        if not path:
+            return
+        try:
+            self.export_signed_lot_pdf_to(path, decision=target_dec)
+        except Exception as exc:
+            QMessageBox.critical(self, "Signed-Lot PDF Export Failed", f"Could not export Signed-Lot PDF:\n{exc}")
 
     def _on_export_pdf_clicked(self) -> None:
         DEFAULT_EXPORTS_DIR.mkdir(parents=True, exist_ok=True)

@@ -2,7 +2,8 @@
 
 from collections import Counter, defaultdict
 from contextlib import contextmanager
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
+import json
 from pathlib import Path
 import secrets
 from typing import Optional, Union
@@ -13,8 +14,8 @@ from psycopg2.extras import Json
 
 from agroscan.models.inspection_models import (
     AiRecommendation, AttributedNote, AuditEvent, BoxCode, BoxZone, DatabaseReportSnapshot,
-    DefectCriterion, DetectionResult, EvidenceImage,
-    InspectionRecord, InspectionSession, Order, OrderSummary, Product,
+    DefectCriterion, DetectionResult, EvidenceImage, ExportAuditEntry,
+    InspectionRecord, InspectionSession, LotDecisionRecord, Order, OrderSummary, Product,
     QualityAssessmentResult, ReviewerDecision, ReviewRecord, SessionStatus,
 )
 from agroscan.models.user_models import Role, User
@@ -34,6 +35,13 @@ from agroscan.services.order_import import (
 )
 from agroscan.services.passwords import hash_password
 from agroscan.services.sampling import DEMO_SAMPLING_EDITION, SAMPLING_ALGORITHM, sample_positions
+from agroscan.services.signing_service import (
+    SIGNING_ALGORITHM,
+    SignatureVerificationResult,
+    compute_sha256_bytes,
+    sign_manifest_rsa_pss,
+    verify_signed_decision,
+)
 
 
 _STATUS = {
@@ -619,7 +627,9 @@ class PostgresRepository:
                        ev.images,coalesce(stats.num_objects,0), coalesce(stats.ratios,'{{}}'::jsonb),
                        i.checkpoint->>'notes', submitted.details->'workstation_vlm_analysis',
                        submitted.details->'workstation_vlm_simulated', ev.demo, i.attempt_no,
-                       i.coverage->>'confirmed', submitted.details->'view_zones'
+                       i.coverage->>'confirmed', submitted.details->'view_zones',
+                       submitted.details->>'manual_fallback_reason',
+                       submitted.details->>'retryable_error'
                 FROM agroscan.inspections i
                 JOIN agroscan.sample_selections s ON s.id=i.selection_id
                 JOIN boxes b ON b.id=s.box_id
@@ -680,7 +690,8 @@ class PostgresRepository:
         for row in rows:
             (identifier, lot_id, number, inspector, station, state, started, result,
              reviewer, notes, reviewed, verdict, image_ids, observed, ratios,
-             inspection_notes, vlm_payload, vlm_simulated, demo, attempt, confirmed, zones) = row
+             inspection_notes, vlm_payload, vlm_simulated, demo, attempt, confirmed, zones,
+             manual_fallback_reason, retryable_error) = row
             order = orders[lot_id]
             session = InspectionSession(
                 f"INS-{identifier}", BoxCode(order.order_code.upper(), number, order.total_boxes),
@@ -718,6 +729,8 @@ class PostgresRepository:
                 deep_analysis=vlm, review=decision, version=attempt,
                 whole_box_confirmed=confirmed == "true", audit_trail=events[str(identifier)],
                 attributed_notes=notes_by_id[str(identifier)],
+                manual_fallback_reason=manual_fallback_reason or "",
+                retryable_error=retryable_error or None,
             ))
         return records
 
@@ -998,6 +1011,10 @@ class PostgresRepository:
                 if record.deep_analysis:
                     details["workstation_vlm_analysis"] = record.deep_analysis.to_dict()
                     details["workstation_vlm_simulated"] = record.deep_analysis.is_simulated
+                if record.manual_fallback_reason.strip():
+                    details["manual_fallback_reason"] = record.manual_fallback_reason.strip()
+                if record.retryable_error:
+                    details["retryable_error"] = str(record.retryable_error)
                 cur.execute("""
                     INSERT INTO agroscan.audit_logs (actor_id,action,target_type,target_key,details,occurred_at)
                     VALUES (%s,'inspection_submitted','inspection',%s,%s,%s)
@@ -1031,9 +1048,341 @@ class PostgresRepository:
                 VALUES (%s,'inspection_reviewed','inspection',%s,%s,%s)
             """, (row[1], str(row[2]), Json({"decision": review.decision.value, "text": review.notes.strip(),
                                            "attempt_no": row[3]}), row[0]))
+            if box_result is not None:
+                cur.execute("SELECT selection_id FROM agroscan.inspections WHERE id=%s", (row[2],))
+                sel_row = cur.fetchone()
+                if sel_row:
+                    cur.execute("""
+                        INSERT INTO agroscan.audit_logs (actor_id,action,target_type,target_key,details,occurred_at)
+                        VALUES (%s,'attempt_selected','selection',%s,%s,%s)
+                    """, (
+                        row[1],
+                        str(sel_row[0]),
+                        Json({"inspection_id": row[2], "reason": review.notes.strip()}),
+                        row[0],
+                    ))
         review.reviewed_at = _local(row[0])
         record.review = review
         record.session.status = SessionStatus.COMPLETED
+
+    # ------------------------------------------------------------------
+    # Authoritative attempt selection & RSA-PSS lot signing (3.4.5.8)
+    # ------------------------------------------------------------------
+
+    def select_authoritative_attempt(
+        self,
+        box_code: BoxCode | str,
+        session_id: str,
+        reviewer_login: str,
+        reason: str,
+    ) -> dict[str, object]:
+        """Record an explicit ``attempt_selected`` audit decision for a box selection."""
+        clean_reason = (reason or "").strip()
+        if not clean_reason:
+            raise ValueError("A non-empty reason is required when selecting an authoritative attempt.")
+        insp_id = int(str(session_id).removeprefix("INS-"))
+        with self._connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id FROM agroscan.users WHERE login=%s AND active AND can_review",
+                (reviewer_login,),
+            )
+            u_row = cur.fetchone()
+            if not u_row:
+                raise ValueError("An active Reviewer is required to select an authoritative attempt.")
+            cur.execute("SELECT selection_id FROM agroscan.inspections WHERE id=%s", (insp_id,))
+            i_row = cur.fetchone()
+            if not i_row:
+                raise ValueError(f"Attempt {session_id} was not found.")
+            try:
+                cur.execute("""
+                    INSERT INTO agroscan.audit_logs (actor_id,action,target_type,target_key,details)
+                    VALUES (%s,'attempt_selected','selection',%s,%s)
+                    RETURNING occurred_at
+                """, (u_row[0], str(i_row[0]), Json({"inspection_id": insp_id, "reason": clean_reason})))
+                ts = cur.fetchone()[0]
+            except psycopg2.Error as exc:
+                raise ValueError(exc.diag.message_primary or str(exc)) from exc
+        return {
+            "session_id": f"INS-{insp_id}",
+            "reviewer": reviewer_login,
+            "reason": clean_reason,
+            "selected_at": _local(ts),
+        }
+
+    def enroll_reviewer_certificate(
+        self,
+        admin_login: str,
+        reviewer_login: str,
+        certificate_der: bytes,
+        valid_from: datetime,
+        valid_until: datetime,
+        *,
+        status: str = "active",
+    ) -> str:
+        """Bind a Reviewer's individual X.509 test certificate fingerprint via Admin audit event."""
+        fingerprint = compute_sha256_bytes(certificate_der)
+        vf = (valid_from if valid_from.tzinfo else valid_from.replace(tzinfo=timezone.utc)).isoformat()
+        vu = (valid_until if valid_until.tzinfo else valid_until.replace(tzinfo=timezone.utc)).isoformat()
+        with self._connection() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id FROM agroscan.users WHERE login=%s AND role='admin' AND active", (admin_login,))
+            a_row = cur.fetchone()
+            if not a_row:
+                raise ValueError("Certificate binding requires an active Admin.")
+            cur.execute("SELECT id FROM agroscan.users WHERE login=%s AND can_review AND active", (reviewer_login,))
+            r_row = cur.fetchone()
+            if not r_row:
+                raise ValueError("Certificate binding requires an active Reviewer.")
+            try:
+                cur.execute("""
+                    INSERT INTO agroscan.audit_logs (actor_id,action,target_type,target_key,details)
+                    VALUES (%s,'certificate_binding','user',%s,%s)
+                """, (
+                    a_row[0],
+                    str(r_row[0]),
+                    Json({
+                        "fingerprint": fingerprint,
+                        "status": status,
+                        "valid_from": vf,
+                        "valid_until": vu,
+                        "usage": "demonstration only",
+                    }),
+                ))
+            except psycopg2.Error as exc:
+                raise ValueError(exc.diag.message_primary or str(exc)) from exc
+        return fingerprint
+
+    def sign_lot_decision(
+        self,
+        order_code: str,
+        reviewer_login: str,
+        outcome: str,
+        reason: str,
+        private_key_pem: bytes,
+        certificate_der: bytes,
+        *,
+        lot_code: Optional[str] = None,
+        tamper_signature: bool = False,
+    ) -> LotDecisionRecord:
+        """Sign and verify a canonical DB v1.2 lot decision manifest in one atomic transaction."""
+        clean_outcome = (outcome or "").strip().lower()
+        if clean_outcome not in ("approve", "reject"):
+            raise ValueError("Lot decision outcome must be 'approve' or 'reject'.")
+        clean_reason = (reason or "").strip()
+        if not clean_reason:
+            raise ValueError("A non-empty reason is required to sign a final lot decision.")
+
+        with self._connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id FROM agroscan.users WHERE login=%s AND active AND can_review",
+                (reviewer_login,),
+            )
+            u_row = cur.fetchone()
+            if not u_row:
+                raise ValueError("Finalization requires an active Reviewer.")
+            signer_id = u_row[0]
+
+            target_order = order_code.strip().upper()
+            target_lot = lot_code.strip().upper() if lot_code else None
+            if target_lot is None and ":" in target_order:
+                target_order, target_lot = target_order.split(":", 1)
+
+            cur.execute("""
+                SELECT l.id, o.order_code, l.lot_code
+                FROM agroscan.lots l
+                JOIN agroscan.orders o ON o.id = l.order_id
+                WHERE upper(o.order_code) = %s
+                  AND (%s::text IS NULL OR upper(l.lot_code) = %s)
+                ORDER BY l.id
+                LIMIT 1
+            """, (target_order, target_lot, target_lot))
+            lot_row = cur.fetchone()
+            if not lot_row:
+                raise ValueError(f"Lot for order {order_code} was not found.")
+            lot_id = lot_row[0]
+
+            cur.execute(
+                "SELECT coalesce(max(version), 0) + 1 FROM agroscan.lot_decisions WHERE lot_id=%s",
+                (lot_id,),
+            )
+            next_version = int(cur.fetchone()[0])
+
+            try:
+                cur.execute(
+                    "SELECT agroscan.decision_payload(%s,%s,%s,%s,%s)::text",
+                    (lot_id, signer_id, next_version, clean_outcome, clean_reason),
+                )
+                payload_text = cur.fetchone()[0]
+            except psycopg2.Error as exc:
+                raise ValueError(exc.diag.message_primary or str(exc)) from exc
+
+            manifest_bytes = payload_text.encode("utf-8")
+            signature = sign_manifest_rsa_pss(manifest_bytes, private_key_pem)
+            if tamper_signature:
+                signature = bytes([signature[0] ^ 0xFF]) + signature[1:]
+
+            cert_fp = compute_sha256_bytes(certificate_der)
+            cur.execute("SELECT clock_timestamp()")
+            signed_at = cur.fetchone()[0]
+
+            ver = verify_signed_decision(
+                manifest_bytes,
+                signature,
+                certificate_der,
+                expected_fingerprint=cert_fp,
+                check_time=signed_at,
+            )
+            if not ver.valid:
+                raise ValueError(f"Signature verification failed: {ver.error}")
+
+            try:
+                cur.execute("""
+                    INSERT INTO agroscan.lot_decisions
+                        (lot_id, reviewer_id, version, outcome, reason, manifest_bytes, signature, certificate_der, signed_at)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    RETURNING id
+                """, (
+                    lot_id, signer_id, next_version, clean_outcome, clean_reason,
+                    psycopg2.Binary(manifest_bytes), psycopg2.Binary(signature),
+                    psycopg2.Binary(certificate_der), signed_at,
+                ))
+                decision_id = int(cur.fetchone()[0])
+                cur.execute("""
+                    INSERT INTO agroscan.audit_logs (actor_id,action,target_type,target_key,details,occurred_at)
+                    VALUES (%s,'signature_verified','decision',%s,%s,%s)
+                """, (
+                    signer_id,
+                    str(decision_id),
+                    Json({
+                        "verifier": "AgroScan Desktop / Python cryptography",
+                        "success": True,
+                        "algorithm": SIGNING_ALGORITHM,
+                        "fingerprint": cert_fp,
+                        "manifest_sha256": ver.manifest_sha256,
+                        "signature_sha256": ver.signature_sha256,
+                        "scope": "demo",
+                    }),
+                    signed_at,
+                ))
+            except psycopg2.Error as exc:
+                raise ValueError(exc.diag.message_primary or str(exc)) from exc
+
+        decisions = self.list_lot_decisions(order_code=lot_row[1], lot_code=lot_row[2])
+        for dec in decisions:
+            if dec.decision_id == decision_id:
+                return dec
+        raise ValueError("Signed lot decision could not be reloaded.")
+
+    def list_lot_decisions(
+        self,
+        *,
+        order_code: Optional[str] = None,
+        lot_code: Optional[str] = None,
+    ) -> list[LotDecisionRecord]:
+        """Return signed lot decisions with live cryptographic verification status."""
+        o_filter = order_code.strip().upper() if order_code else None
+        l_filter = lot_code.strip().upper() if lot_code else None
+        if l_filter is None and o_filter and ":" in o_filter:
+            o_filter, l_filter = o_filter.split(":", 1)
+
+        with self._connection() as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT d.id, d.lot_id, o.order_code, l.lot_code, d.version, u.login,
+                       d.outcome, d.reason, d.signed_at,
+                       d.manifest_bytes, d.signature, d.certificate_der,
+                       p.code, p.name, coalesce(o.supplier, ''), l.declared_boxes,
+                       exists(
+                           SELECT 1 FROM agroscan.audit_logs a
+                           WHERE a.action = 'signature_verified'
+                             AND a.target_type = 'decision'
+                             AND a.target_key = d.id::text
+                             AND (a.details->>'success')::boolean IS TRUE
+                       ) AS audit_verified
+                FROM agroscan.lot_decisions d
+                JOIN agroscan.lots l ON l.id = d.lot_id
+                JOIN agroscan.orders o ON o.id = l.order_id
+                JOIN agroscan.inspection_profiles f ON f.id = l.profile_id
+                JOIN agroscan.products p ON p.id = f.product_id
+                JOIN agroscan.users u ON u.id = d.reviewer_id
+                WHERE (%s::text IS NULL OR upper(o.order_code) = %s)
+                  AND (%s::text IS NULL OR upper(l.lot_code) = %s)
+                ORDER BY d.signed_at DESC, d.id DESC
+            """, (o_filter, o_filter, l_filter, l_filter))
+            rows = cur.fetchall()
+
+        results: list[LotDecisionRecord] = []
+        for (
+            d_id, lot_id, o_code, l_code, d_ver, signer_login,
+            out_val, reason_txt, s_at, m_bytes, sig_bytes, cert_bytes,
+            p_code, p_name, supplier, declared_boxes, audit_verified,
+        ) in rows:
+            raw_manifest = bytes(m_bytes)
+            raw_sig = bytes(sig_bytes)
+            raw_cert = bytes(cert_bytes)
+            try:
+                m_dict = json.loads(raw_manifest.decode("utf-8"))
+            except Exception:
+                m_dict = {}
+            ver = verify_signed_decision(raw_manifest, raw_sig, raw_cert, check_time=s_at)
+            slots = m_dict.get("slots") or []
+            box_ids = [str(s.get("box_id", "")) for s in slots if isinstance(s, dict)]
+            demo_flag = (
+                (m_dict.get("criteria") or {}).get("applicability", {}).get("scope") == "demo"
+                if isinstance(m_dict.get("criteria"), dict)
+                else False
+            )
+            results.append(
+                LotDecisionRecord(
+                    decision_id=int(d_id),
+                    lot_id=int(lot_id),
+                    order_code=o_code,
+                    lot_code=l_code,
+                    version=int(d_ver),
+                    signer=signer_login,
+                    outcome=out_val,
+                    recommendation=str(m_dict.get("recommendation") or "—"),
+                    reason=reason_txt,
+                    override_reason=str(m_dict.get("override_reason") or ""),
+                    product_code=p_code,
+                    product_name=p_name,
+                    supplier=supplier,
+                    declared_boxes=int(declared_boxes),
+                    plan_version=int(m_dict.get("plan_version") or 1),
+                    sample_n=len(slots),
+                    defective_d=int(m_dict.get("d") or 0),
+                    ac=int(m_dict.get("Ac") or 0),
+                    re=int(m_dict.get("Re") or 1),
+                    box_ids=box_ids,
+                    manifest_bytes=raw_manifest,
+                    manifest_sha256=ver.manifest_sha256,
+                    signature=raw_sig,
+                    signature_sha256=ver.signature_sha256,
+                    certificate_der=raw_cert,
+                    certificate_fingerprint=ver.fingerprint_sha256,
+                    signed_at=_local(s_at),
+                    verified=bool(ver.valid and audit_verified),
+                    verification_detail=(
+                        "Verified (RSA-PSS/SHA-256)"
+                        if (ver.valid and audit_verified)
+                        else (ver.error or "Missing signature_verified audit event")
+                    ),
+                    is_test_certificate=ver.is_test_certificate,
+                    demo_provenance=bool(demo_flag),
+                    manifest_dict=m_dict if isinstance(m_dict, dict) else {},
+                )
+            )
+        return results
+
+    def verify_lot_decision(self, decision: LotDecisionRecord) -> SignatureVerificationResult:
+        check_t = decision.signed_at
+        if check_t.tzinfo is None:
+            check_t = check_t.replace(tzinfo=timezone.utc)
+        return verify_signed_decision(
+            decision.manifest_bytes,
+            decision.signature,
+            decision.certificate_der,
+            expected_fingerprint=decision.certificate_fingerprint or None,
+            check_time=check_t,
+        )
 
     @property
     def export_history(self) -> list[tuple[datetime, str, str, str]]:
@@ -1044,12 +1393,159 @@ class PostgresRepository:
             """)
             return [(_local(ts), fmt, path, filters) for ts, fmt, path, filters in cur.fetchall()]
 
-    def record_export(self, fmt: str, file_path: str, filter_summary: str = "All") -> None:
+    @property
+    def export_audit_entries(self) -> list[ExportAuditEntry]:
         with self._connection() as conn, conn.cursor() as cur:
             cur.execute("""
-                INSERT INTO agroscan.audit_logs (action,target_type,target_key,details)
-                VALUES ('workstation_export','export',%s,%s)
-            """, (file_path, Json({"format": fmt, "path": file_path, "filter": filter_summary})))
+                SELECT a.occurred_at, coalesce(u.login, a.details->>'exporter', 'system'),
+                       a.details->>'format', a.details->>'path', a.details->>'filter',
+                       coalesce(a.details->>'version', 'v1.2'),
+                       coalesce(a.details->>'file_sha256', ''),
+                       coalesce(a.details->>'lot_code', '')
+                FROM agroscan.audit_logs a
+                LEFT JOIN agroscan.users u ON u.id = a.actor_id
+                WHERE a.action = 'workstation_export'
+                ORDER BY a.id DESC
+            """)
+            return [
+                ExportAuditEntry(
+                    exported_at=_local(ts),
+                    fmt=fmt or "",
+                    file_path=path or "",
+                    filter_summary=flt or "",
+                    exporter=exporter or "system",
+                    version=ver or "v1.2",
+                    file_sha256=sha or "",
+                    lot_code=lot_c or "",
+                    status="success",
+                )
+                for ts, exporter, fmt, path, flt, ver, sha, lot_c in cur.fetchall()
+            ]
+
+    @property
+    def export_error_entries(self) -> list[ExportAuditEntry]:
+        with self._connection() as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT a.occurred_at, coalesce(u.login, a.details->>'exporter', 'system'),
+                       a.details->>'format', a.details->>'filter',
+                       coalesce(a.details->>'version', 'v1.2'),
+                       coalesce(a.details->>'lot_code', ''),
+                       coalesce(a.details->>'error', '')
+                FROM agroscan.audit_logs a
+                LEFT JOIN agroscan.users u ON u.id = a.actor_id
+                WHERE a.action = 'workstation_export_failed'
+                ORDER BY a.id DESC
+            """)
+            return [
+                ExportAuditEntry(
+                    exported_at=_local(ts),
+                    fmt=fmt or "",
+                    file_path="",
+                    filter_summary=flt or "",
+                    exporter=exporter or "system",
+                    version=ver or "v1.2",
+                    file_sha256="",
+                    lot_code=lot_c or "",
+                    status="failed",
+                    error=err or "",
+                )
+                for ts, exporter, fmt, flt, ver, lot_c, err in cur.fetchall()
+            ]
+
+    def record_export(
+        self,
+        fmt: str,
+        file_path: str,
+        filter_summary: str = "All",
+        *,
+        exporter: str = "system",
+        version: str = "v1.2",
+        file_sha256: str = "",
+        lot_code: str = "",
+    ) -> ExportAuditEntry:
+        with self._connection() as conn, conn.cursor() as cur:
+            actor_id = None
+            if exporter and exporter != "system":
+                cur.execute("SELECT id FROM agroscan.users WHERE login=%s", (exporter,))
+                row = cur.fetchone()
+                actor_id = row[0] if row else None
+            cur.execute("""
+                INSERT INTO agroscan.audit_logs (actor_id,action,target_type,target_key,details)
+                VALUES (%s,'workstation_export','export',%s,%s)
+                RETURNING occurred_at
+            """, (
+                actor_id,
+                file_path,
+                Json({
+                    "format": fmt,
+                    "path": file_path,
+                    "filter": filter_summary,
+                    "exporter": exporter or "system",
+                    "version": version or "v1.2",
+                    "file_sha256": file_sha256,
+                    "lot_code": lot_code,
+                    "status": "success",
+                }),
+            ))
+            ts = cur.fetchone()[0]
+        return ExportAuditEntry(
+            exported_at=_local(ts),
+            fmt=fmt,
+            file_path=file_path,
+            filter_summary=filter_summary,
+            exporter=exporter or "system",
+            version=version or "v1.2",
+            file_sha256=file_sha256,
+            lot_code=lot_code,
+            status="success",
+        )
+
+    def record_export_error(
+        self,
+        fmt: str,
+        filter_summary: str,
+        error_message: str,
+        *,
+        exporter: str = "system",
+        version: str = "v1.2",
+        lot_code: str = "",
+    ) -> ExportAuditEntry:
+        with self._connection() as conn, conn.cursor() as cur:
+            actor_id = None
+            if exporter and exporter != "system":
+                cur.execute("SELECT id FROM agroscan.users WHERE login=%s", (exporter,))
+                row = cur.fetchone()
+                actor_id = row[0] if row else None
+            cur.execute("""
+                INSERT INTO agroscan.audit_logs (actor_id,action,target_type,target_key,details)
+                VALUES (%s,'workstation_export_failed','export',%s,%s)
+                RETURNING occurred_at
+            """, (
+                actor_id,
+                lot_code or fmt,
+                Json({
+                    "format": fmt,
+                    "filter": filter_summary,
+                    "exporter": exporter or "system",
+                    "version": version or "v1.2",
+                    "lot_code": lot_code,
+                    "error": str(error_message),
+                    "status": "failed",
+                }),
+            ))
+            ts = cur.fetchone()[0]
+        return ExportAuditEntry(
+            exported_at=_local(ts),
+            fmt=fmt,
+            file_path="",
+            filter_summary=filter_summary,
+            exporter=exporter or "system",
+            version=version or "v1.2",
+            file_sha256="",
+            lot_code=lot_code,
+            status="failed",
+            error=str(error_message),
+        )
 
     def pending_records(self) -> list[InspectionRecord]:
         pending = [r for r in self.records if r.status == SessionStatus.PENDING_REVIEW]
