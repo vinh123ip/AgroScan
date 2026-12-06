@@ -1496,3 +1496,33 @@ QScrollBar::sub-page:horizontal {
     color: #2563EB;
     border: 1px solid #CBD5E1;
 }
+
+/* ===== Review Queue — framed panels (GitHub Desktop style) ===== */
+#ReviewPanel { background-color: #FFFFFF; border: 1px solid #94A3B8; border-radius: 10px; }
+#ReviewPanelHeader, #ReviewDetailHeader {
+    background-color: #F1F5F9; border: none; border-bottom: 1px solid #94A3B8;
+    border-top-left-radius: 9px; border-top-right-radius: 9px;
+}
+#ReviewPanelFooter, #DecisionBar {
+    background-color: #F1F5F9; border: none; border-top: 1px solid #94A3B8;
+    border-bottom-left-radius: 9px; border-bottom-right-radius: 9px;
+}
+#DataTable[panelTable="true"] { border: none; border-radius: 0; outline: 0; }
+#ReviewSplitter::handle { background: transparent; }
+#DataTable[panelTable="true"]::item { border-bottom: 1px solid #CBD5E1; }
+#DetailTabs { background: transparent; }
+#DetailTabs::pane { border: none; border-top: 1px solid #CBD5E1; background-color: #FFFFFF; }
+#DetailTabs QTabBar { background: transparent; }
+#DetailTabs QTabBar::tab {
+    background: transparent; color: #64748B; padding: 10px 16px; font-size: 13px;
+    border: none; border-bottom: 2px solid transparent; margin-right: 2px;
+}
+#DetailTabs QTabBar::tab:selected { color: #2563EB; font-weight: 600; border-bottom: 2px solid #2563EB; }
+#DetailTabs QTabBar::tab:hover:!selected { color: #0F172A; }
+#DetailTabs QWidget#ScrollContent { background-color: #FFFFFF; }
+#LinkButton { background: transparent; border: none; color: #2563EB; font-size: 13px; padding: 2px 0; text-align: left; }
+#LinkButton:hover { color: #1D4ED8; }
+#CompactTitle { font-size: 16px; font-weight: 700; color: #0F172A; }
+#CompactMeta { color: #64748B; font-size: 12px; }
+#CompactSummary { color: #0F172A; font-size: 14px; font-weight: 600; }
+#DetailTabs #FormCard { border: 1px solid #CBD5E1; border-radius: 10px; }

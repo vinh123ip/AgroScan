@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -30,7 +32,7 @@ from agroscan.models.user_models import Role
 from agroscan.services.i18n import language_manager, tr
 from agroscan.ui.components.data_table import DataTable
 from agroscan.ui.components.evidence_strip import EvidenceStrip
-from agroscan.ui.components.page_layout import KeyValueGrid, SectionCard, make_hint
+from agroscan.ui.components.page_layout import KeyValueGrid, LinkButton, SectionCard, make_hint
 from agroscan.ui.components.status_badge import StatusBadge
 from agroscan.ui.components.vlm_result_panel import VlmResultPanel
 from agroscan.ui.formatting import defect_summary, final_result_text, fmt_datetime, fmt_percent, fmt_status
@@ -43,8 +45,17 @@ class RecordDetailWidget(QWidget):
     version_selected = Signal(object)      # InspectionRecord when user clicks another version
     note_added       = Signal(str, str)    # (session_id, note_text)
 
-    def __init__(self, parent: Optional[QWidget] = None, *, role: Optional[Role] = None) -> None:
+    def __init__(
+        self,
+        parent: Optional[QWidget] = None,
+        *,
+        role: Optional[Role] = None,
+        compact: bool = False,
+    ) -> None:
         super().__init__(parent)
+        # ``compact`` (Review Queue): header + Evidence / Audit tabs, everything else behind "More details".
+        self._compact = compact
+        self._compact_sid = ""
         self._record: Optional[InspectionRecord] = None
         self._versions: list[InspectionRecord] = []
         self._images: Optional[list[QImage]] = None
@@ -168,7 +179,132 @@ class RecordDetailWidget(QWidget):
 
         self.btn_add_note.clicked.connect(self._on_add_note)
         self.note_input.returnPressed.connect(self._on_add_note)
+        if compact:
+            self._apply_compact_layout()
         language_manager().language_changed.connect(self.retranslate_ui)
+
+    def _apply_compact_layout(self) -> None:
+        """Re-home the existing cards: fixed header bar, two scrollable tabs, collapsible "More details"."""
+        layout = self.layout()
+        cards = (
+            self.session_card, self.versions_card, self.rec_card, self.det_card, self.deep_card,
+            self.evidence_card, self.review_card, self.audit_card, self.notes_card,
+        )
+        for card in cards:
+            layout.removeWidget(card)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        # Header bar: stays fixed while the tab content scrolls.
+        header = QFrame()
+        header.setObjectName("ReviewDetailHeader")
+        header.setFixedHeight(48)
+        head_row = QHBoxLayout(header)
+        head_row.setContentsMargins(16, 0, 16, 0)
+        head_row.setSpacing(8)
+        self.compact_title = QLabel("")
+        self.compact_title.setObjectName("CompactTitle")
+        self.compact_ai_badge = StatusBadge()
+        self.compact_sim_badge = QLabel("SIMULATED")
+        self.compact_sim_badge.setObjectName("MockBadge")
+        self.compact_meta = QLabel("")
+        self.compact_meta.setObjectName("CompactMeta")
+        self.compact_meta.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.compact_ai_badge.setFixedHeight(24)
+        self.compact_sim_badge.setFixedHeight(22)
+        center = Qt.AlignmentFlag.AlignVCenter
+        head_row.addWidget(self.compact_title, 0, center)
+        head_row.addWidget(self.compact_ai_badge, 0, center)
+        head_row.addWidget(self.compact_sim_badge, 0, center)
+        head_row.addWidget(self.compact_meta, 1, center)
+        layout.addWidget(header)
+
+        self.detail_tabs = QTabWidget()
+        self.detail_tabs.setObjectName("DetailTabs")
+        self.detail_tabs.tabBar().setDrawBase(False)
+        self.detail_tabs.tabBar().setExpanding(False)
+
+        evidence_page = QWidget()
+        ev = QVBoxLayout(evidence_page)
+        ev.setContentsMargins(16, 14, 16, 14)
+        ev.setSpacing(10)
+        self.evidence_hint = QLabel(tr("evidence.click_to_view"))
+        self.evidence_hint.setObjectName("FormSectionTitle")
+        ev.addWidget(self.evidence_hint)
+        self.evidence_strip.set_compact(True)
+        self.evidence_card.setVisible(False)           # title card no longer needed; strip is re-homed
+        ev.addWidget(self.evidence_strip)
+        self.compact_summary = QLabel("")
+        self.compact_summary.setObjectName("CompactSummary")
+        ev.addWidget(self.compact_summary)
+        self.btn_more_details = LinkButton(tr("detail.more_details"))
+        self.btn_more_details.clicked.connect(self._toggle_more_details)
+        ev.addWidget(self.btn_more_details, 0, Qt.AlignmentFlag.AlignLeft)
+        self.more_container = QWidget()
+        more = QVBoxLayout(self.more_container)
+        more.setContentsMargins(0, 4, 0, 0)
+        more.setSpacing(14)
+        for card in (self.session_card, self.versions_card, self.rec_card,
+                     self.det_card, self.deep_card, self.review_card):
+            more.addWidget(card)
+        self.more_container.setVisible(False)
+        ev.addWidget(self.more_container)
+        ev.addStretch(1)
+        self.detail_tabs.addTab(self._scroll_page(evidence_page), tr("detail.tab_evidence"))
+
+        audit_page = QWidget()
+        au = QVBoxLayout(audit_page)
+        au.setContentsMargins(16, 14, 16, 14)
+        au.setSpacing(14)
+        au.addWidget(self.audit_card)
+        au.addWidget(self.notes_card)
+        au.addStretch(1)
+        self.detail_tabs.addTab(self._scroll_page(audit_page), tr("detail.tab_audit"))
+        layout.addWidget(self.detail_tabs, 1)
+
+    @staticmethod
+    def _scroll_page(inner: QWidget) -> QScrollArea:
+        scroll = QScrollArea()
+        scroll.setObjectName("PageScrollArea")
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        inner.setObjectName("ScrollContent")
+        scroll.setWidget(inner)
+        return scroll
+
+    def _toggle_more_details(self) -> None:
+        show = not self.more_container.isVisible()
+        self.more_container.setVisible(show)
+        self.btn_more_details.setText(tr("detail.fewer_details" if show else "detail.more_details"))
+
+    def _refresh_compact_header(self, record: InspectionRecord) -> None:
+        session = record.session
+        assessment = record.assessment
+        self.compact_title.setText(session.session_id)
+        self.compact_ai_badge.set_value(assessment.recommendation, f"AI: {assessment.recommendation.value}")
+        self.compact_sim_badge.setVisible(assessment.is_simulated)
+        self.compact_meta.setText(
+            f"{session.product.name} · {session.order.lot_code or session.order.order_code} · "
+            f"{fmt_datetime(session.started_at)}"
+        )
+        detection = record.detection
+        total = detection.total_objects
+        good_names = {"clear", "fresh", "good", "ok", "normal"}
+        good = sum(v for k, v in detection.class_counts.items() if k.lower() in good_names)
+        issues = [
+            f"{v} {k.replace('_', ' ').lower()}"
+            for k, v in detection.class_counts.items()
+            if k.lower() not in good_names and v > 0
+        ]
+        if good and total:
+            clear_txt = fmt_percent(good / total)
+            key = "detail.objects_summary_issues" if issues else "detail.objects_summary"
+            text = tr(key, n=total, clear=clear_txt, issues=", ".join(issues))
+        elif issues:
+            text = f"{total} objects · " + ", ".join(issues)
+        else:
+            text = f"{total} objects"
+        self.compact_summary.setText(text)
 
     def retranslate_ui(self, _lang: str = "") -> None:
         mapping = (
@@ -189,6 +325,13 @@ class RecordDetailWidget(QWidget):
         self.audit_filter.setPlaceholderText(tr("detail.audit_filter"))
         self.note_input.setPlaceholderText(tr("detail.notes_placeholder"))
         self.btn_add_note.setText(tr("detail.notes_add"))
+        if self._compact:
+            self.evidence_hint.setText(tr("evidence.click_to_view"))
+            self.btn_more_details.setText(
+                tr("detail.fewer_details" if self.more_container.isVisible() else "detail.more_details")
+            )
+            self.detail_tabs.setTabText(0, tr("detail.tab_evidence"))
+            self.detail_tabs.setTabText(1, tr("detail.tab_audit"))
         if self._record is not None:
             self.set_record(self._record, self._images, self._versions)
 
@@ -313,6 +456,14 @@ class RecordDetailWidget(QWidget):
                 "supplier": session.order.supplier,
             })
         self.evidence_strip.set_evidence(record.evidence, images)
+        if self._compact:
+            self._refresh_compact_header(record)
+            if self._compact_sid != record.session_id:
+                # New session selected: start collapsed on the Evidence tab.
+                self._compact_sid = record.session_id
+                self.more_container.setVisible(False)
+                self.btn_more_details.setText(tr("detail.more_details"))
+                self.detail_tabs.setCurrentIndex(0)
 
         self.review_card.setVisible(record.review is not None)
         if record.review:

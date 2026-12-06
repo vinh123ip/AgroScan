@@ -210,6 +210,9 @@ class _LightboxCanvas(QWidget):
             self._clamp_pan()
 
     def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802 — Qt override
+        if self._dialog.simple:
+            event.accept()
+            return
         delta = event.angleDelta().y()
         if delta == 0 or self._image is None:
             return
@@ -218,6 +221,11 @@ class _LightboxCanvas(QWidget):
         event.accept()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802 — Qt override
+        if self._dialog.simple:
+            # View-only lightbox: any click, anywhere, closes it.
+            self._dialog.accept()
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             pos = event.position()
             img_rect = self._image_draw_rect()
@@ -305,10 +313,14 @@ class EvidenceViewerDialog(_BackdropDialogBase):
         image: Optional[QImage] = None,
         title: str = "Evidence Image",
         parent: Optional[QWidget] = None,
+        *,
+        simple: bool = False,
     ) -> None:
         super().__init__(parent, dim_alpha=210)
         self.setObjectName("EvidenceViewerDialog")
         self.setWindowTitle(title)
+        # ``simple`` = view-only lightbox: no zoom, no close button, click anywhere to close.
+        self.simple = simple
 
         self._item = item
         self._image = self._load_original_image(item, image)
@@ -324,14 +336,54 @@ class EvidenceViewerDialog(_BackdropDialogBase):
         top_bar.setSpacing(10)
         top_bar.addStretch()
 
-        self.zoom_label = QLabel("100%")
+        self.zoom_label = QLabel("100%", self)
         self.zoom_label.setStyleSheet(
             "background-color: rgba(15, 23, 42, 215); color: #F8FAFC; "
             "border: 1px solid rgba(148, 163, 184, 110); border-radius: 14px; "
             "padding: 5px 14px; font-size: 12px; font-weight: 700;"
         )
-        top_bar.addWidget(self.zoom_label)
+        if simple:
+            self.zoom_label.hide()
+            self.btn_close = None
+            chip_style = (
+                "background-color: rgba(15, 23, 42, 215); color: #F8FAFC; "
+                "border: 1px solid rgba(148, 163, 184, 110); border-radius: 14px; "
+                "padding: 5px 14px; font-size: 12px; font-weight: 600;"
+            )
+            self.title_chip = QLabel(title)
+            self.title_chip.setStyleSheet(chip_style)
+            self.integrity_chip = QLabel(self._integrity_text())
+            tone = "#86EFAC" if self.integrity_state == "verified" else "#FCA5A5"
+            self.integrity_chip.setStyleSheet(chip_style + f" color: {tone};")
+            top_bar.insertWidget(0, self.title_chip)
+            top_bar.insertWidget(1, self.integrity_chip)
+        else:
+            top_bar.addWidget(self.zoom_label)
 
+        self._build_close_button(top_bar, simple)
+        root.addLayout(top_bar)
+
+        self._canvas = _LightboxCanvas(self._image, self)
+        self._central_widget = self._canvas
+        root.addWidget(self._canvas, 1)
+
+        if simple:
+            hint = QLabel(tr("evidence.click_to_close"))
+            hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            hint.setStyleSheet("color: #CBD5E1; font-size: 12px; padding: 4px;")
+            hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            root.addWidget(hint)
+
+    def _integrity_text(self) -> str:
+        return {
+            "verified": tr("evidence.integrity_verified"),
+            "mismatch": tr("evidence.integrity_mismatch"),
+            "missing": tr("evidence.integrity_missing"),
+        }.get(self.integrity_state, tr("evidence.integrity_unsaved"))
+
+    def _build_close_button(self, top_bar: QHBoxLayout, simple: bool) -> None:
+        if simple:
+            return
         self.btn_close = QPushButton("✕")
         self.btn_close.setFixedSize(34, 34)
         self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -344,11 +396,6 @@ class EvidenceViewerDialog(_BackdropDialogBase):
         )
         self.btn_close.clicked.connect(self.accept)
         top_bar.addWidget(self.btn_close)
-        root.addLayout(top_bar)
-
-        self._canvas = _LightboxCanvas(self._image, self)
-        self._central_widget = self._canvas
-        root.addWidget(self._canvas, 1)
 
     @staticmethod
     def _load_original_image(item: EvidenceImage, fallback: Optional[QImage]) -> Optional[QImage]:

@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
@@ -110,6 +111,29 @@ class SectionCard(QFrame):
             title_label.setObjectName("FormSectionTitle")
             title_label.setWordWrap(True)
             self.body.addWidget(title_label)
+
+
+class LinkButton(QPushButton):
+    """Text-only blue link-style button; underlined only while the mouse is over it."""
+
+    def __init__(self, text: str = "", parent: Optional[QWidget] = None) -> None:
+        super().__init__(text, parent)
+        self.setObjectName("LinkButton")
+        self.setFlat(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def _set_underline(self, on: bool) -> None:
+        font = self.font()
+        font.setUnderline(on)
+        self.setFont(font)
+
+    def enterEvent(self, event) -> None:  # noqa: N802 — Qt override
+        self._set_underline(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 — Qt override
+        self._set_underline(False)
+        super().leaveEvent(event)
 
 
 class KeyValueGrid(QWidget):

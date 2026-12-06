@@ -6,9 +6,13 @@ from typing import Optional
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QComboBox,
+    QDialog,
+    QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -38,11 +42,14 @@ from agroscan.services.signing_service import (
 from agroscan.ui.components.data_table import DataTable
 from agroscan.ui.components.page_layout import PageHeader, SectionCard
 from agroscan.ui.components.record_detail import RecordDetailWidget
-from agroscan.ui.components.status_badge import StatusBadge
+from agroscan.ui.components.status_badge import StatusBadge, tone_of
 from agroscan.ui.formatting import fmt_datetime
 
 
 class ReviewQueuePage(QWidget):
+
+    # Both panel footers (lot signing card / decision bar) share this height so their rules line up.
+    _FOOTER_HEIGHT = 141
 
     review_submitted = Signal(object)   # InspectionRecord
     lot_signed = Signal(object)         # LotDecisionRecord
@@ -61,7 +68,7 @@ class ReviewQueuePage(QWidget):
     def _init_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 24, 28, 24)
-        root.setSpacing(16)
+        root.setSpacing(12)
         self.header = PageHeader(tr("review.title"), tr("review.subtitle"), is_mock=False)
         root.addWidget(self.header)
 
@@ -69,71 +76,87 @@ class ReviewQueuePage(QWidget):
         splitter.setObjectName("ReviewSplitter")
         splitter.setChildrenCollapsible(False)
 
-        # Queue list
-        list_panel = QWidget()
-        list_panel.setMinimumWidth(240)
+        # ── Left column: queue list (about 8 rows visible) + lot signing summary card ──
+        list_panel = QFrame()
+        list_panel.setObjectName("ReviewPanel")
+        list_panel.setMinimumWidth(260)
         list_layout = QVBoxLayout(list_panel)
         list_layout.setContentsMargins(0, 0, 0, 0)
+        list_layout.setSpacing(0)
+        list_header = QFrame()
+        list_header.setObjectName("ReviewPanelHeader")
+        list_header.setFixedHeight(48)
+        list_header_row = QHBoxLayout(list_header)
+        list_header_row.setContentsMargins(16, 0, 16, 0)
         self.count_label = QLabel("")
         self.count_label.setObjectName("FormSectionTitle")
-        list_layout.addWidget(self.count_label)
-        self.queue_table = DataTable(["Box", "Product", "AI", "Inspector", "Started"])
-        list_layout.addWidget(self.queue_table)
+        list_header_row.addWidget(self.count_label)
+        list_layout.addWidget(list_header)
+        self.queue_table = DataTable([tr("review.col_box"), tr("review.col_product"), tr("review.col_ai")])
+        self.queue_table.setProperty("panelTable", True)   # flat table inside the framed panel
+        self.queue_table.setMinimumHeight(8 * self.queue_table.verticalHeader().defaultSectionSize() + 40)
+        header = self.queue_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        header.resizeSection(2, 88)
+        list_layout.addWidget(self.queue_table, 1)
+
+        self.lot_mini_card = QFrame()
+        self.lot_mini_card.setObjectName("ReviewPanelFooter")
+        mini = QVBoxLayout(self.lot_mini_card)
+        mini.setContentsMargins(16, 12, 16, 14)
+        self.lot_mini_card.setFixedHeight(self._FOOTER_HEIGHT)
+        mini.setSpacing(6)
+        mini_head = QHBoxLayout()
+        self.lot_mini_title = QLabel(tr("review.lot_mini_title"))
+        self.lot_mini_title.setObjectName("InlineFormLabel")
+        self.lot_mini_badge = StatusBadge()
+        self.lot_mini_badge.set_tone("neutral", tr("review.lot_unsigned_short"))
+        mini_head.addWidget(self.lot_mini_title, 1)
+        mini_head.addWidget(self.lot_mini_badge)
+        mini.addLayout(mini_head)
+        self.lot_mini_hint = QLabel("")
+        self.lot_mini_hint.setObjectName("HintLabel")
+        self.lot_mini_hint.setWordWrap(True)
+        mini.addWidget(self.lot_mini_hint)
+        self.btn_open_lot = QPushButton(tr("review.lot_open_btn"))
+        self.btn_open_lot.setObjectName("SecondaryButton")
+        self.btn_open_lot.setFixedHeight(42)
+        self.btn_open_lot.setCursor(Qt.CursorShape.PointingHandCursor)
+        mini.addStretch(1)                      # button sits at the bottom, level with Pass / Fail
+        mini.addWidget(self.btn_open_lot)
+        list_layout.addWidget(self.lot_mini_card)
         splitter.addWidget(list_panel)
 
-        # Detail + box decision + authoritative attempt + lot signing
-        detail_scroll = QScrollArea()
-        detail_scroll.setObjectName("PageScrollArea")
-        detail_scroll.setWidgetResizable(True)
-        detail_scroll.setMinimumWidth(340)
-        detail_content = QWidget()
-        detail_content.setObjectName("ScrollContent")
-        detail_layout = QVBoxLayout(detail_content)
-        detail_layout.setContentsMargins(4, 0, 12, 0)
-        detail_layout.setSpacing(18)
+        # ── Right column: scrollable detail + decision bar pinned at the bottom ──
+        right_panel = QFrame()
+        right_panel.setObjectName("ReviewPanel")
+        right_panel.setMinimumWidth(340)
+        right = QVBoxLayout(right_panel)
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(0)
 
         self.empty_label = QLabel(tr("review.empty"))
         self.empty_label.setObjectName("PageSubtitle")
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        detail_layout.addWidget(self.empty_label)
+        right.addWidget(self.empty_label, 1)
 
-        self.detail = RecordDetailWidget(role=self._user.role)
-        detail_layout.addWidget(self.detail)
+        self.detail = RecordDetailWidget(role=self._user.role, compact=True)
+        right.addWidget(self.detail, 1)
 
-        # Box-level decision card
-        self.decision_card = SectionCard(tr("review.decision_card"))
-        self.notes_field = QPlainTextEdit()
-        self.notes_field.setObjectName("NotesField")
-        self.notes_field.setPlaceholderText(tr("review.notes_placeholder"))
-        self.notes_field.setFixedHeight(90)
-        self.decision_card.body.addWidget(self.notes_field)
+        # Box-level decision bar (always visible; Pass / Fail / Re-inspect)
+        self.decision_card = QFrame()
+        self.decision_card.setObjectName("DecisionBar")
+        bar = QVBoxLayout(self.decision_card)
+        bar.setContentsMargins(16, 12, 16, 14)
+        self.decision_card.setMinimumHeight(self._FOOTER_HEIGHT)
+        bar.setSpacing(8)
 
-        self.decision_error_label = QLabel("")
-        self.decision_error_label.setObjectName("InlineErrorLabel")
-        self.decision_error_label.setWordWrap(True)
-        self.decision_error_label.setVisible(False)
-        self.decision_card.body.addWidget(self.decision_error_label)
-
-        buttons = QHBoxLayout()
-        self._decision_buttons: dict[ReviewerDecision, QPushButton] = {}
-        for decision, name in (
-            (ReviewerDecision.PASS,       "PassButton"),
-            (ReviewerDecision.FAIL,       "DangerButton"),
-            (ReviewerDecision.RE_INSPECT, "SecondaryButton"),
-        ):
-            btn = QPushButton(tr(f"decision.{decision.value}"))
-            btn.setObjectName(name)
-            btn.setFixedHeight(44)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.clicked.connect(lambda _=False, d=decision: self._on_decide(d))
-            buttons.addWidget(btn)
-            self._decision_buttons[decision] = btn
-        self.decision_card.body.addLayout(buttons)
-
-        # Authoritative attempt choice (shown when multiple versions exist for the box)
+        # Authoritative attempt choice (shown only when multiple reviewed versions exist for the box)
         self.attempt_section = QWidget()
         att_layout = QVBoxLayout(self.attempt_section)
-        att_layout.setContentsMargins(0, 8, 0, 0)
+        att_layout.setContentsMargins(0, 0, 0, 0)
         att_layout.setSpacing(6)
         self.attempt_title = QLabel(tr("review.attempt_card"))
         self.attempt_title.setObjectName("InlineFormLabel")
@@ -154,10 +177,74 @@ class ReviewQueuePage(QWidget):
         att_row.addWidget(self.btn_select_attempt)
         att_layout.addLayout(att_row)
         self.attempt_section.setVisible(False)
-        self.decision_card.body.addWidget(self.attempt_section)
-        detail_layout.addWidget(self.decision_card)
+        bar.addWidget(self.attempt_section)
 
-        # Lot Finalization & RSA-PSS Digital Signature Card (3.4.5.8, US21/US23)
+        self.notes_field = QPlainTextEdit()
+        self.notes_field.setObjectName("NotesField")
+        self.notes_field.setPlaceholderText(tr("review.reason_placeholder"))
+        self.notes_field.setFixedHeight(64)
+        bar.addWidget(self.notes_field)
+
+        self.decision_error_label = QLabel("")
+        self.decision_error_label.setObjectName("InlineErrorLabel")
+        self.decision_error_label.setWordWrap(True)
+        self.decision_error_label.setVisible(False)
+        bar.addWidget(self.decision_error_label)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(10)
+        self._decision_buttons: dict[ReviewerDecision, QPushButton] = {}
+        for decision, name in (
+            (ReviewerDecision.PASS,       "PassButton"),
+            (ReviewerDecision.FAIL,       "DangerButton"),
+            (ReviewerDecision.RE_INSPECT, "SecondaryButton"),
+        ):
+            btn = QPushButton(tr(f"decision.{decision.value}"))
+            btn.setObjectName(name)
+            btn.setFixedHeight(42)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _=False, d=decision: self._on_decide(d))
+            buttons.addWidget(btn, 1)
+            self._decision_buttons[decision] = btn
+        bar.addLayout(buttons)
+        right.addWidget(self.decision_card)
+
+        splitter.addWidget(right_panel)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([340, 860])
+        splitter.setHandleWidth(12)
+        root.addWidget(splitter, 1)
+
+        self._build_lot_dialog()
+
+        self.queue_table.itemSelectionChanged.connect(self._on_selection_changed)
+        self.detail.note_added.connect(self._on_note_added)
+        self.notes_field.textChanged.connect(lambda: self.decision_error_label.setVisible(False))
+        self.btn_select_attempt.clicked.connect(self._on_select_authoritative_attempt_clicked)
+        self.btn_open_lot.clicked.connect(self.open_lot_dialog)
+        self.lot_sign_combo.currentIndexChanged.connect(lambda _: self._refresh_selected_lot_status())
+        self.btn_sign_lot.clicked.connect(self._on_sign_lot_clicked)
+        self.lot_signed.connect(lambda _d: self._refresh_lot_mini())
+
+        # Station Usability keyboard shortcuts (3.4.6.2)
+        self._sc_pass = QShortcut(QKeySequence("Ctrl+1"), self)
+        self._sc_fail = QShortcut(QKeySequence("Ctrl+2"), self)
+        self._sc_re = QShortcut(QKeySequence("Ctrl+3"), self)
+        self._sc_pass.activated.connect(lambda: self._on_decide(ReviewerDecision.PASS))
+        self._sc_fail.activated.connect(lambda: self._on_decide(ReviewerDecision.FAIL))
+        self._sc_re.activated.connect(lambda: self._on_decide(ReviewerDecision.RE_INSPECT))
+        language_manager().language_changed.connect(self.retranslate_ui)
+
+    def _build_lot_dialog(self) -> None:
+        """Lot finalization & RSA-PSS signature (3.4.5.8) lives in its own dialog, opened from the lot card."""
+        self.lot_dialog = QDialog(self)
+        self.lot_dialog.setObjectName("LotSigningDialog")
+        self.lot_dialog.setWindowTitle(tr("review.lot_dialog_title"))
+        self.lot_dialog.setMinimumWidth(640)
+        dialog_layout = QVBoxLayout(self.lot_dialog)
+        dialog_layout.setContentsMargins(16, 16, 16, 16)
+
         self.lot_sign_card = SectionCard(tr("review.lot_sign_card"))
 
         cert_row = QHBoxLayout()
@@ -224,29 +311,57 @@ class ReviewQueuePage(QWidget):
         sign_action_row.addWidget(self.btn_sign_lot)
         self.lot_sign_card.body.addLayout(sign_action_row)
 
-        detail_layout.addWidget(self.lot_sign_card)
-        detail_layout.addStretch()
+        dialog_layout.addWidget(self.lot_sign_card)
 
-        detail_scroll.setWidget(detail_content)
-        splitter.addWidget(detail_scroll)
-        splitter.setSizes([520, 800])
-        root.addWidget(splitter, 1)
+    def open_lot_dialog(self) -> None:
+        """Open the lot signing dialog, pre-selecting the lot of the box currently under review."""
+        self._select_lot_of_current_record()
+        self._refresh_selected_lot_status()
+        self.lot_dialog.exec()
+        self._refresh_lot_mini()
 
-        self.queue_table.itemSelectionChanged.connect(self._on_selection_changed)
-        self.detail.note_added.connect(self._on_note_added)
-        self.notes_field.textChanged.connect(lambda: self.decision_error_label.setVisible(False))
-        self.btn_select_attempt.clicked.connect(self._on_select_authoritative_attempt_clicked)
-        self.lot_sign_combo.currentIndexChanged.connect(lambda _: self._refresh_selected_lot_status())
-        self.btn_sign_lot.clicked.connect(self._on_sign_lot_clicked)
+    def _select_lot_of_current_record(self) -> None:
+        record: Optional[InspectionRecord] = self.queue_table.selected_payload()
+        if record is None:
+            return
+        key = (record.session.order.order_code, record.session.order.lot_code or "LOT-01")
+        for idx in range(self.lot_sign_combo.count()):
+            data = self.lot_sign_combo.itemData(idx)
+            if data is not None and tuple(data) == key:
+                self.lot_sign_combo.setCurrentIndex(idx)
+                break
 
-        # Station Usability keyboard shortcuts (3.4.6.2)
-        self._sc_pass = QShortcut(QKeySequence("Ctrl+1"), self)
-        self._sc_fail = QShortcut(QKeySequence("Ctrl+2"), self)
-        self._sc_re = QShortcut(QKeySequence("Ctrl+3"), self)
-        self._sc_pass.activated.connect(lambda: self._on_decide(ReviewerDecision.PASS))
-        self._sc_fail.activated.connect(lambda: self._on_decide(ReviewerDecision.FAIL))
-        self._sc_re.activated.connect(lambda: self._on_decide(ReviewerDecision.RE_INSPECT))
-        language_manager().language_changed.connect(self.retranslate_ui)
+    def _refresh_lot_mini(self) -> None:
+        record: Optional[InspectionRecord] = self.queue_table.selected_payload()
+        self.lot_mini_card.setVisible(True)
+        if record is None:
+            self.lot_mini_hint.setText("")
+            self.lot_mini_badge.set_tone("neutral", tr("review.lot_unsigned_short"))
+            return
+        order = record.session.order
+        lot_code = order.lot_code or "LOT-01"
+        summaries = (
+            self._repo.sample_progress() if hasattr(self._repo, "sample_progress") else self._repo.order_summaries()
+        )
+        summary = next(
+            (s for s in summaries if s.order.order_code == order.order_code and (s.order.lot_code or "LOT-01") == lot_code),
+            None,
+        )
+        done, total = (summary.passed + summary.failed, summary.sample_size) if summary else (0, 0)
+        self.lot_mini_hint.setText(
+            tr("review.lot_card_hint", lot=f"{order.order_code} / {lot_code}", done=done, total=total)
+        )
+        decisions = (
+            self._repo.list_lot_decisions(order_code=order.order_code, lot_code=lot_code)
+            if hasattr(self._repo, "list_lot_decisions") else []
+        )
+        latest = decisions[0] if decisions else None
+        if latest is None:
+            self.lot_mini_badge.set_tone("neutral", tr("review.lot_unsigned_short"))
+        elif latest.verified:
+            self.lot_mini_badge.set_tone("good", f"v{latest.version} {latest.outcome}")
+        else:
+            self.lot_mini_badge.set_tone("critical", tr("review.verify_failed"))
 
     def retranslate_ui(self, _lang: str = "") -> None:
         labels = self.header.findChildren(QLabel)
@@ -254,14 +369,16 @@ class ReviewQueuePage(QWidget):
             labels[0].setText(tr("review.title"))
             labels[1].setText(tr("review.subtitle"))
         self.empty_label.setText(tr("review.empty"))
-        self.notes_field.setPlaceholderText(tr("review.notes_placeholder"))
-        for card, key in (
-            (self.decision_card, "review.decision_card"),
-            (self.lot_sign_card, "review.lot_sign_card"),
-        ):
-            title_lbl = card.findChild(QLabel, "FormSectionTitle")
-            if title_lbl is not None:
-                title_lbl.setText(tr(key).upper())
+        self.notes_field.setPlaceholderText(tr("review.reason_placeholder"))
+        self.queue_table.setHorizontalHeaderLabels(
+            [tr("review.col_box"), tr("review.col_product"), tr("review.col_ai")]
+        )
+        title_lbl = self.lot_sign_card.findChild(QLabel, "FormSectionTitle")
+        if title_lbl is not None:
+            title_lbl.setText(tr("review.lot_sign_card").upper())
+        self.lot_mini_title.setText(tr("review.lot_mini_title"))
+        self.btn_open_lot.setText(tr("review.lot_open_btn"))
+        self.lot_dialog.setWindowTitle(tr("review.lot_dialog_title"))
         for decision, btn in self._decision_buttons.items():
             btn.setText(tr(f"decision.{decision.value}"))
         self.attempt_title.setText(tr("review.attempt_card"))
@@ -279,6 +396,7 @@ class ReviewQueuePage(QWidget):
         self.test_cert_badge.set_tone("warning", TEST_CERTIFICATE_LABEL)
         self.count_label.setText(tr("review.pending_count", n=self.queue_table.rowCount()))
         self._refresh_selected_lot_status()
+        self._refresh_lot_mini()
 
     def refresh(self) -> None:
         pending = self._repo.pending_records()
@@ -288,11 +406,20 @@ class ReviewQueuePage(QWidget):
                 r.session.box_code.text,
                 r.session.product.name,
                 r.assessment.recommendation.value,
-                r.session.inspector,
-                fmt_datetime(r.session.started_at),
             ]
             for r in pending
         ], pending)
+        tone_colors = {"good": "#059669", "critical": "#DC2626", "warning": "#B45309"}
+        for row, r in enumerate(pending):
+            box_item = self.queue_table.item(row, 0)
+            if box_item is not None:
+                box_item.setToolTip(
+                    f"{r.session.inspector} · {fmt_datetime(r.session.started_at)}"
+                )
+            ai_item = self.queue_table.item(row, 2)
+            color = tone_colors.get(tone_of(r.assessment.recommendation))
+            if ai_item is not None and color:
+                ai_item.setForeground(QColor(color))
         if pending:
             self.queue_table.selectRow(0)
         self._on_selection_changed()
@@ -321,6 +448,7 @@ class ReviewQueuePage(QWidget):
                 )
             self.attempt_section.setVisible(bool(reviewed_versions))
             self.attempt_reason_field.clear()
+        self._refresh_lot_mini()
 
     def _refresh_lot_selector(self) -> None:
         current = self.lot_sign_combo.currentData()

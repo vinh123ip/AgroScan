@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from agroscan.models.inspection_models import EvidenceImage
-from agroscan.services.evidence_service import load_evidence_qimage
+from agroscan.services.evidence_service import load_evidence_qimage, verify_evidence_integrity
 from agroscan.services.i18n import language_manager, tr
 
 
@@ -48,6 +48,8 @@ class EvidenceStrip(QWidget):
     cancel_requested = Signal()       # Discard staged images
 
     _THUMB_W, _THUMB_H = 168, 112
+    _COMPACT_THUMB_W, _COMPACT_THUMB_H = 184, 128
+    _COMPACT_VISIBLE = 3
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -55,6 +57,12 @@ class EvidenceStrip(QWidget):
         self._items: list[EvidenceImage] = []
         self._images: list[Optional[QImage]] = []
         self._thumbs: list[QLabel] = []
+        self._integrity: list[str] = []
+        # Compact mode (Review Queue): show a few large thumbnails, collapse the rest into a "+N more" tile.
+        self._compact = False
+        self._expanded = False
+        self._all_evidence: list[EvidenceImage] = []
+        self._all_images: list[QImage] = []
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -125,6 +133,14 @@ class EvidenceStrip(QWidget):
         self.btn_details.setText(tr("evidence.details_btn"))
         self.btn_save.setText(tr("common.save"))
         self.btn_cancel.setText(tr("common.cancel"))
+
+    def set_compact(self, compact: bool) -> None:
+        """Compact review layout: larger thumbs, first few shown, rest behind a "+N more" tile."""
+        self._compact = compact
+        if compact:
+            self._THUMB_W, self._THUMB_H = self._COMPACT_THUMB_W, self._COMPACT_THUMB_H
+            self._scroll.setMinimumHeight(self._THUMB_H + 16)
+            self._scroll.setMaximumHeight(self._THUMB_H + 22)
 
     def set_details_items_provider(self, provider) -> None:
         """Callable returning ALL evidence (every side) for the Details popup."""
@@ -203,6 +219,7 @@ class EvidenceStrip(QWidget):
             if widget:
                 widget.deleteLater()
         self._items, self._images, self._thumbs = [], [], []
+        self._integrity = []
         if hasattr(self, "_pending_bar"):
             self._pending_bar.setVisible(False)
         if hasattr(self, "btn_save"):
@@ -220,13 +237,53 @@ class EvidenceStrip(QWidget):
     ) -> None:
         self.clear()
         images = images or []
-        for i, item in enumerate(evidence):
+        self._all_evidence = list(evidence)
+        self._all_images = list(images)
+        self._expanded = False
+        self._build_evidence()
+
+    def _build_evidence(self) -> None:
+        self.clear()
+        evidence, images = self._all_evidence, self._all_images
+        limit = self._COMPACT_VISIBLE
+        collapse = self._compact and not self._expanded and len(evidence) > limit
+        shown = evidence[:limit] if collapse else evidence
+        for i, item in enumerate(shown):
             image = images[i] if i < len(images) else None
             self.add_thumbnail(item, image)
+        if collapse:
+            self._add_tile(
+                tr("evidence.more_tile", n=len(evidence) - limit) + "\n" + tr("evidence.more_tile_hint", total=len(evidence)),
+                "EvidenceMoreTile",
+                self._on_expand,
+            )
+        elif self._compact and self._expanded and len(evidence) > limit:
+            self._add_tile(tr("evidence.show_fewer"), "EvidenceMoreTile", self._on_collapse)
         if not evidence:
             empty = QLabel("No evidence images yet")
             empty.setObjectName("HintLabel")
             self._layout.insertWidget(0, empty)
+
+    def _add_tile(self, text: str, object_name: str, handler) -> None:
+        tile = QPushButton(text)
+        tile.setObjectName(object_name)
+        tile.setFixedSize(self._THUMB_W, self._THUMB_H)
+        tile.setCursor(Qt.CursorShape.PointingHandCursor)
+        tile.setStyleSheet(
+            "QPushButton { border: 2px dashed rgba(100,116,139,0.65); border-radius: 8px; "
+            "background: transparent; color: #2563EB; font-size: 13px; font-weight: 600; } "
+            "QPushButton:hover { border-color: #2563EB; background: rgba(37,99,235,0.08); }"
+        )
+        tile.clicked.connect(handler)
+        self._layout.insertWidget(self._layout.count() - 1, tile)
+
+    def _on_expand(self) -> None:
+        self._expanded = True
+        self._build_evidence()
+
+    def _on_collapse(self) -> None:
+        self._expanded = False
+        self._build_evidence()
 
     def add_thumbnail(self, item: EvidenceImage, image: Optional[QImage] = None) -> None:
         if self._layout.count() > 1:
@@ -248,6 +305,10 @@ class EvidenceStrip(QWidget):
         self._items.append(item)
         self._images.append(image)
         self._thumbs.append(thumb)
+        state = "unchecked"
+        if self._compact and item.relative_path and item.sha256:
+            state = "verified" if verify_evidence_integrity(item) else "mismatch"
+        self._integrity.append(state)
         self._render_thumb_visual(index)
         thumb.clicked.connect(lambda i=index: self.open_viewer(i))
         self._layout.insertWidget(self._layout.count() - 1, thumb)
@@ -320,12 +381,26 @@ class EvidenceStrip(QWidget):
                 painter.setPen(QColor(255, 255, 255))
                 painter.drawText(cnt_rect, Qt.AlignmentFlag.AlignCenter, cnt_txt)
 
+            if self._compact and self._integrity[index] != "unchecked":
+                self._paint_integrity_mark(painter, self._integrity[index] == "verified")
+
             painter.end()
             thumb.setPixmap(canvas)
         else:
-            hash_tag = f"\n#{item.sha256[:8]}" if item.sha256 else ""
+            hash_tag = f"\n#{item.sha256[:8]}" if (item.sha256 and not self._compact) else ""
             cnt_line = "\n★ COUNT" if item.is_count_image else ""
             thumb.setText(f"[B{batch_no} · {zone_tag}]{cnt_line}\n{item.captured_at:%H:%M:%S}{hash_tag}")
+
+    def _paint_integrity_mark(self, painter: QPainter, ok: bool) -> None:
+        """Small green tick (hash matches) or red mark (hash mismatch) in the top-right corner."""
+        size = 18.0
+        rect = QRectF(self._THUMB_W - size - 5.0, 5.0, size, size)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(22, 163, 74, 235) if ok else QColor(220, 38, 38, 235))
+        painter.drawEllipse(rect)
+        painter.setPen(QColor(255, 255, 255))
+        painter.setFont(QFont("Inter", 8, QFont.Weight.Bold))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "✓" if ok else "!")
 
     def open_viewer(self, index: int) -> None:
         """Open the dimmed-backdrop lightbox for the evidence at ``index``."""
@@ -337,8 +412,9 @@ class EvidenceStrip(QWidget):
         dialog = EvidenceViewerDialog(
             self._items[index],
             self._images[index],
-            title=f"Evidence Image {index + 1} of {len(self._items)}",
+            title=f"Evidence Image {index + 1} of {len(self._all_evidence) or len(self._items)}",
             parent=self.window(),
+            simple=self._compact,
         )
         dialog.exec()
         dialog.deleteLater()
