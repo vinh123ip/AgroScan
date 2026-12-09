@@ -756,7 +756,7 @@ class BreadcrumbBar(QWidget):
             btn.setObjectName("BreadcrumbItem")
             btn.setProperty("current", "true" if is_current else "false")
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            btn.setFixedWidth(bc_fm.horizontalAdvance(label) + 8)
+            btn.setFixedWidth(bc_fm.horizontalAdvance(label) + 18)
             btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             if target is not None:
                 btn.setCursor(Qt.CursorShape.PointingHandCursor)
