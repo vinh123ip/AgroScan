@@ -18,12 +18,13 @@ Performance design (theme switch used to take ~1.4 s):
 from __future__ import annotations
 
 import re
+import sys
 import weakref
 from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import QEvent, QObject, Signal
-from PySide6.QtGui import QFont, QFontDatabase
+from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import QApplication, QWidget
 
 from agroscan.services.app_settings import UI_SCALE_OPTIONS
@@ -130,6 +131,49 @@ def warm_cache(scale_pct: int = 100) -> None:
         global_qss_for(theme, scale_pct)
 
 
+def apply_window_title_bar_theme(widget: QWidget, dark: bool) -> None:
+    """Sync the native Windows DWM title bar with Light/Dark mode (no-op on other OSes)."""
+    if sys.platform != "win32" or not widget.isWindow():
+        return
+    if QGuiApplication.platformName() != "windows":
+        return
+    try:
+        hwnd = int(widget.winId())
+    except (RuntimeError, TypeError, ValueError):
+        return
+    if not hwnd:
+        return
+    try:
+        import ctypes
+
+        dwmapi = ctypes.windll.dwmapi
+        value = ctypes.c_int(1 if dark else 0)
+        size = ctypes.sizeof(value)
+        # Attribute 20 works on Windows 11 and Windows 10 20H1+ (build 19041+);
+        # fall back to 19 for earlier Windows 10 builds.
+        res = dwmapi.DwmSetWindowAttribute(
+            ctypes.c_void_p(hwnd),
+            ctypes.c_uint(20),
+            ctypes.byref(value),
+            ctypes.c_uint(size),
+        )
+        if res != 0:
+            dwmapi.DwmSetWindowAttribute(
+                ctypes.c_void_p(hwnd),
+                ctypes.c_uint(19),
+                ctypes.byref(value),
+                ctypes.c_uint(size),
+            )
+        if widget.isVisible():
+            # Nudge Windows 10 to repaint the non-client frame immediately.
+            # SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+            ctypes.windll.user32.SetWindowPos(
+                ctypes.c_void_p(hwnd), None, 0, 0, 0, 0, 0x0037
+            )
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------------------
 # Managers
 # ---------------------------------------------------------------------------
@@ -221,6 +265,7 @@ class ThemeManager(QObject):
     def eventFilter(self, obj, event) -> bool:  # noqa: N802 - Qt override
         if event.type() == QEvent.Type.Show and isinstance(obj, QWidget) and obj.isWindow():
             self._apply_to(obj, only_if_stale=True)
+            apply_window_title_bar_theme(obj, self.is_dark)
         return False
 
     # -- applying ----------------------------------------------------------
@@ -239,6 +284,7 @@ class ThemeManager(QObject):
         finally:
             widget.setUpdatesEnabled(True)
         setattr(widget, _STYLE_KEY_ATTR, key)
+        apply_window_title_bar_theme(widget, self.is_dark)
 
     def refresh(self, app: Optional[QApplication] = None, *, set_font: bool = False) -> None:
         target_app = app or QApplication.instance()

@@ -19,7 +19,7 @@ from agroscan.services.postgres_auth import PostgresAuthService
 from agroscan.services.postgres_repository import PostgresRepository
 from agroscan.ui.main_window import MainWindow
 from agroscan.ui.pages.login_dialog import LoginDialog
-from agroscan.ui.theme import apply_theme
+from agroscan.ui.theme import apply_theme, theme_manager
 
 
 class AppController(QObject):
@@ -55,6 +55,7 @@ class AppController(QObject):
             app.setQuitOnLastWindowClosed(False)
 
         dialog = LoginDialog(self._auth, self._settings, notice=notice)
+        theme_manager().attach(dialog)
         accepted = dialog.exec() == QDialog.DialogCode.Accepted and dialog.user is not None
         user = dialog.user
         session = dialog.session

@@ -40,6 +40,7 @@ from agroscan.ui.components.data_table import DataTable
 from agroscan.ui.components.page_layout import PageHeader, ScrollPage, SectionCard, make_hint
 from agroscan.ui.components.record_detail import RecordDetailWidget
 from agroscan.ui.formatting import final_result_text, fmt_datetime, fmt_status
+from agroscan.ui.theme import theme_manager
 
 
 class InspectionHistoryPage(ScrollPage):
@@ -66,6 +67,7 @@ class InspectionHistoryPage(ScrollPage):
         self._init_ui()
         self._sync_filter_layout(force=True)
         language_manager().language_changed.connect(self.retranslate_ui)
+        theme_manager().theme_changed.connect(self._apply_outcome_colors)
         self.refresh()
 
     def _init_ui(self) -> None:
@@ -353,22 +355,29 @@ class InspectionHistoryPage(ScrollPage):
             ],
             self._records,
         )
+        self._apply_outcome_colors()
+        self.history_table.fit_height_to_rows(min_height=150, max_height=300)
+        if self._records:
+            self.history_table.selectRow(0)
+        self._on_selection_changed()
+
+    def _apply_outcome_colors(self, _theme: str = "") -> None:
+        is_dark = theme_manager().is_dark
+        red_col = QColor("#F87171" if is_dark else "#B91C1C")
+        green_col = QColor("#4ADE80" if is_dark else "#15803D")
+        amber_col = QColor("#FBBF24" if is_dark else "#B45309")
         bold_font = QFont("Inter", 10, QFont.Weight.Bold)
-        for row_i, rec in enumerate(self._records):
+        for row_i in range(self.history_table.rowCount()):
             out_item = self.history_table.item(row_i, 5)
             if out_item is not None:
                 out_txt = out_item.text().lower()
                 out_item.setFont(bold_font)
                 if "fail" in out_txt or "lỗi" in out_txt or "không đạt" in out_txt:
-                    out_item.setForeground(QColor("#B91C1C"))
+                    out_item.setForeground(red_col)
                 elif "pass" in out_txt or "đạt" in out_txt:
-                    out_item.setForeground(QColor("#15803D"))
+                    out_item.setForeground(green_col)
                 else:
-                    out_item.setForeground(QColor("#B45309"))
-        self.history_table.fit_height_to_rows(min_height=150, max_height=300)
-        if self._records:
-            self.history_table.selectRow(0)
-        self._on_selection_changed()
+                    out_item.setForeground(amber_col)
 
     def selected_record(self) -> Optional[InspectionRecord]:
         return self._displayed_record

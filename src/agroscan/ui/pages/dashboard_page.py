@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QSizePolicy,
     QWidget,
 )
 
@@ -29,6 +30,7 @@ from agroscan.ui.components.analytics_charts import (
 from agroscan.ui.components.data_table import DataTable
 from agroscan.ui.components.page_layout import PageHeader, ScrollPage, SectionCard
 from agroscan.ui.formatting import final_result_text, fmt_datetime, fmt_status
+from agroscan.ui.theme import theme_manager
 
 
 class DashboardPage(ScrollPage):
@@ -44,6 +46,7 @@ class DashboardPage(ScrollPage):
         self._review_bar_stacked: Optional[bool] = None
         self._init_ui()
         language_manager().language_changed.connect(self.retranslate_ui)
+        theme_manager().theme_changed.connect(self._apply_order_table_colors)
         self.refresh()
 
     def _init_ui(self) -> None:
@@ -89,8 +92,10 @@ class DashboardPage(ScrollPage):
         self.pill_failed.setProperty("kind", "failed")
 
         for idx, pill in enumerate((self.pill_pending, self.pill_reinspect, self.pill_passed, self.pill_failed)):
-            pill.setWordWrap(True)
+            pill.setWordWrap(False)
+            pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
             pill.setMinimumWidth(0)
+            pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             pill.setStyleSheet("padding: 5px 12px; font-size: 12px; border-radius: 12px;")
             self._pills_grid.addWidget(pill, 0, idx)
 
@@ -167,19 +172,35 @@ class DashboardPage(ScrollPage):
             tr("dashboard.col.started"),
         ]
 
-    def _sync_review_bar(self) -> None:
+    def _sync_review_bar(self, *, force: bool = False) -> None:
         vw = self.scroll.viewport().width()
-        stacked = 0 < vw < 920
-        if stacked == self._review_bar_stacked:
+        if vw <= 0:
+            return
+        pills = (self.pill_pending, self.pill_reinspect, self.pill_passed, self.pill_failed)
+        title_w = self.review_status_title.sizeHint().width()
+        pills_w = (
+            sum(p.sizeHint().width() for p in pills)
+            + self._pills_grid.horizontalSpacing() * (len(pills) - 1)
+        )
+        page_m = self.body.contentsMargins()
+        bar_m = self._review_bar_grid.contentsMargins()
+        needed_w = (
+            page_m.left() + page_m.right()
+            + bar_m.left() + bar_m.right()
+            + title_w + self._review_bar_grid.horizontalSpacing() + pills_w + 16
+        )
+        stacked = vw < max(920, needed_w)
+        if not force and stacked == self._review_bar_stacked:
             return
         self._review_bar_stacked = stacked
         self._review_bar_grid.removeWidget(self.review_status_title)
         self._review_bar_grid.removeWidget(self._pills_holder)
-        pills = (self.pill_pending, self.pill_reinspect, self.pill_passed, self.pill_failed)
         for p in pills:
             self._pills_grid.removeWidget(p)
         if stacked:
+            self.review_status_title.setWordWrap(True)
             for idx, p in enumerate(pills):
+                p.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
                 self._pills_grid.addWidget(p, idx // 2, idx % 2)
             self._pills_grid.setColumnStretch(0, 1)
             self._pills_grid.setColumnStretch(1, 1)
@@ -190,7 +211,9 @@ class DashboardPage(ScrollPage):
             self._review_bar_grid.setColumnStretch(0, 1)
             self._review_bar_grid.setColumnStretch(1, 0)
         else:
+            self.review_status_title.setWordWrap(False)
             for idx, p in enumerate(pills):
+                p.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
                 self._pills_grid.addWidget(p, 0, idx)
                 self._pills_grid.setColumnStretch(idx, 0)
             self._review_bar_grid.addWidget(self.review_status_title, 0, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -271,6 +294,7 @@ class DashboardPage(ScrollPage):
         self.pill_reinspect.setText(tr("dashboard.review_status.reinspect", n=reinspect_total))
         self.pill_passed.setText(tr("dashboard.review_status.passed", n=passed_total))
         self.pill_failed.setText(tr("dashboard.review_status.failed", n=failed_total))
+        self._sync_review_bar()
 
         # 7-day daily outcome trend & order sampling progress charts
         daily_7d = self._repo.daily_outcomes(
@@ -302,26 +326,7 @@ class DashboardPage(ScrollPage):
             ],
             summaries,
         )
-        bold_font = QFont("Inter", 10, QFont.Weight.Bold)
-        green_col = QColor("#15803D")
-        red_col = QColor("#B91C1C")
-        amber_col = QColor("#B45309")
-        for r_idx, s in enumerate(summaries):
-            it_order = self.order_progress_table.item(r_idx, 0)
-            if it_order is not None:
-                it_order.setFont(bold_font)
-            it_pass = self.order_progress_table.item(r_idx, 4)
-            if it_pass is not None and s.passed > 0:
-                it_pass.setForeground(green_col)
-                it_pass.setFont(bold_font)
-            it_fail = self.order_progress_table.item(r_idx, 5)
-            if it_fail is not None and s.failed > 0:
-                it_fail.setForeground(red_col)
-                it_fail.setFont(bold_font)
-            it_pend = self.order_progress_table.item(r_idx, 6)
-            if it_pend is not None and s.pending > 0:
-                it_pend.setForeground(amber_col)
-                it_pend.setFont(bold_font)
+        self._apply_order_table_colors()
         self.order_progress_table.fit_height_to_rows(min_height=175, max_height=280)
 
         # Recent activity table
@@ -341,6 +346,30 @@ class DashboardPage(ScrollPage):
             recent,
         )
         self.recent_table.fit_height_to_rows(min_height=180, max_height=320)
+
+    def _apply_order_table_colors(self, _theme: str = "") -> None:
+        is_dark = theme_manager().is_dark
+        bold_font = QFont("Inter", 10, QFont.Weight.Bold)
+        green_col = QColor("#4ADE80" if is_dark else "#15803D")
+        red_col = QColor("#F87171" if is_dark else "#B91C1C")
+        amber_col = QColor("#FBBF24" if is_dark else "#B45309")
+        for r_idx in range(self.order_progress_table.rowCount()):
+            s = self.order_progress_table.payload_at(r_idx)
+            it_order = self.order_progress_table.item(r_idx, 0)
+            if it_order is not None:
+                it_order.setFont(bold_font)
+            it_pass = self.order_progress_table.item(r_idx, 4)
+            if it_pass is not None and s is not None and s.passed > 0:
+                it_pass.setForeground(green_col)
+                it_pass.setFont(bold_font)
+            it_fail = self.order_progress_table.item(r_idx, 5)
+            if it_fail is not None and s is not None and s.failed > 0:
+                it_fail.setForeground(red_col)
+                it_fail.setFont(bold_font)
+            it_pend = self.order_progress_table.item(r_idx, 6)
+            if it_pend is not None and s is not None and s.pending > 0:
+                it_pend.setForeground(amber_col)
+                it_pend.setFont(bold_font)
 
     def showEvent(self, event) -> None:  # noqa: N802 — Qt override
         self.refresh()

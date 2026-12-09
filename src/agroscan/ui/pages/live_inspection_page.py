@@ -79,6 +79,7 @@ from agroscan.ui.components.live_video_overlay import LiveVideoOverlayWidget
 from agroscan.ui.components.page_layout import SectionCard, make_hint
 from agroscan.ui.components.status_badge import StatusBadge
 from agroscan.ui.components.vlm_result_panel import VlmResultPanel
+from agroscan.ui.theme import theme_manager
 
 
 _LOG = logging.getLogger(__name__)
@@ -356,8 +357,15 @@ class LiveInspectionPage(QWidget):
 
         self._init_ui()
         self._connect_signals()
+        theme_manager().theme_changed.connect(self._sync_theme_colors)
+        self._sync_theme_colors()
         self._set_session_widgets_enabled(False)
         self._apply_responsive_layout(force=True)
+
+    def _sync_theme_colors(self, _theme: str = "") -> None:
+        if hasattr(self, "compact_box_total_val"):
+            col = "#38BDF8" if theme_manager().is_dark else "#1D4ED8"
+            self.compact_box_total_val.setStyleSheet(f"color: {col};")
 
     # ------------------------------------------------------------------
     # UI
@@ -633,7 +641,7 @@ class LiveInspectionPage(QWidget):
         c_box_hdr.setObjectName("MetricTileBlueKey")
         self.compact_box_total_val = QLabel("0 (0/1)")
         self.compact_box_total_val.setObjectName("CompactSummary")
-        self.compact_box_total_val.setStyleSheet("color: #1D4ED8;")
+        self._sync_theme_colors()
         c_box_col.addWidget(c_box_hdr)
         c_box_col.addWidget(self.compact_box_total_val)
         cbar.addLayout(c_box_col)

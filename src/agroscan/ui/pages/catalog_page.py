@@ -222,7 +222,6 @@ class CatalogPage(QWidget):
         content = QWidget()
         content.setObjectName("ScrollContent")
         content.setMinimumWidth(0)
-        content.setMaximumWidth(720)
         layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 0, 0, 12)
         layout.setSpacing(14)

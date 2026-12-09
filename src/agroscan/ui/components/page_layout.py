@@ -189,7 +189,7 @@ class PageHeader(QWidget):
 
         self.title_label = QLabel(title)
         self.title_label.setObjectName("PageTitle")
-        self.title_label.setWordWrap(True)
+        self.title_label.setWordWrap(False)
         self.title_label.setMinimumWidth(0)
         self.title_row.addWidget(self.title_label)
 
@@ -219,6 +219,7 @@ class PageHeader(QWidget):
 
     def set_text(self, title: str, subtitle: str = "") -> None:
         self.title_label.setText(title)
+        self.title_label.updateGeometry()
         self.subtitle_label.setText(subtitle)
         has_sub = bool(subtitle.strip())
         self.subtitle_label.setVisible(has_sub)
@@ -253,7 +254,7 @@ class SectionCard(QFrame):
             if title:
                 title_label = QLabel(title.upper())
                 title_label.setObjectName("FormSectionTitle")
-                title_label.setWordWrap(True)
+                title_label.setWordWrap(False)
                 title_label.setMinimumWidth(0)
                 h_row.addWidget(title_label)
                 self.title_label = title_label

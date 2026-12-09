@@ -36,6 +36,7 @@ from agroscan.ui.components.page_layout import KeyValueGrid, LinkButton, Section
 from agroscan.ui.components.status_badge import StatusBadge
 from agroscan.ui.components.vlm_result_panel import VlmResultPanel
 from agroscan.ui.formatting import defect_summary, final_result_text, fmt_datetime, fmt_percent, fmt_status
+from agroscan.ui.theme import theme_manager
 
 
 
@@ -59,6 +60,9 @@ class RecordDetailWidget(QWidget):
         self._record: Optional[InspectionRecord] = None
         self._versions: list[InspectionRecord] = []
         self._images: Optional[list[QImage]] = None
+        self._cov_lbl: Optional[QLabel] = None
+        self._cov_complete: bool = False
+        self._exceeded_rows: set[int] = set()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -207,6 +211,7 @@ class RecordDetailWidget(QWidget):
         if compact:
             self._apply_compact_layout()
         language_manager().language_changed.connect(self.retranslate_ui)
+        theme_manager().theme_changed.connect(self._apply_theme_colors)
 
     def _apply_compact_layout(self) -> None:
         """Re-home the existing cards: fixed header bar, two scrollable tabs, collapsible "More details"."""
@@ -433,8 +438,11 @@ class RecordDetailWidget(QWidget):
         )
         cov_lbl = QLabel(cov_text)
         cov_lbl.setObjectName("ValueLabel")
-        if record.whole_box_confirmed or cov.is_complete:
-            cov_lbl.setStyleSheet("color: #15803D; font-weight: 700;")
+        self._cov_lbl = cov_lbl
+        self._cov_complete = bool(record.whole_box_confirmed or cov.is_complete)
+        if self._cov_complete:
+            cov_col = "#4ADE80" if theme_manager().is_dark else "#15803D"
+            cov_lbl.setStyleSheet(f"color: {cov_col}; font-weight: 700;")
 
         self.session_grid.set_items([
             ("Session",            session.session_id),
@@ -554,18 +562,13 @@ class RecordDetailWidget(QWidget):
                 "Yes" if criterion.is_critical else "No",
             ])
         self.detection_table.set_rows(rows)
+        self._exceeded_rows = exceeded_rows
         bold_font = QFont("Inter", 10, QFont.Weight.Bold)
-        red_color = QColor("#B91C1C")
         for r_idx in range(self.detection_table.rowCount()):
             cls_item = self.detection_table.item(r_idx, 0)
             if cls_item is not None:
                 cls_item.setFont(bold_font)
-            if r_idx in exceeded_rows:
-                for col_i in (0, 2):
-                    it = self.detection_table.item(r_idx, col_i)
-                    if it is not None:
-                        it.setForeground(red_color)
-                        it.setFont(bold_font)
+        self._apply_theme_colors()
         self.detection_table.fit_height_to_rows(min_height=110, max_height=260)
 
         self.deep_card.setVisible(record.deep_analysis is not None)
@@ -611,6 +614,24 @@ class RecordDetailWidget(QWidget):
         # Attributed Notes (3.4.5.9)
         self._filter_audit(self.audit_filter.text())
         self._render_notes(record)
+
+    def _apply_theme_colors(self, _theme: str = "") -> None:
+        is_dark = theme_manager().is_dark
+        if self._cov_lbl is not None and self._cov_complete:
+            try:
+                cov_col = "#4ADE80" if is_dark else "#15803D"
+                self._cov_lbl.setStyleSheet(f"color: {cov_col}; font-weight: 700;")
+            except RuntimeError:
+                self._cov_lbl = None
+        bold_font = QFont("Inter", 10, QFont.Weight.Bold)
+        red_color = QColor("#F87171" if is_dark else "#B91C1C")
+        for r_idx in self._exceeded_rows:
+            if r_idx < self.detection_table.rowCount():
+                for col_i in (0, 2):
+                    it = self.detection_table.item(r_idx, col_i)
+                    if it is not None:
+                        it.setForeground(red_color)
+                        it.setFont(bold_font)
 
     def _filter_audit(self, text: str) -> None:
         terms = text.casefold().split()

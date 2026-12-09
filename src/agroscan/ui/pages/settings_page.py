@@ -156,7 +156,6 @@ class ConnectionSettingsForm(QWidget):
 
         container = QWidget()
         container.setMinimumWidth(0)
-        container.setMaximumWidth(820)
         layout = QVBoxLayout(container)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(16)
@@ -600,19 +599,11 @@ class SettingsPage(ScrollPage):
             show_bottom_actions=False,
         )
 
-        # Constrain header width to align cleanly with the 820px form card column
-        header_wrap = QWidget()
-        hw_row = QHBoxLayout(header_wrap)
-        hw_row.setContentsMargins(0, 0, 0, 0)
-        hw_row.setSpacing(0)
         self.header = PageHeader(tr("settings.title"), tr("settings.subtitle"), is_mock=False)
-        self.header.setMaximumWidth(820)
         self.header.add_action_widget(self.form.btn_test_all)
         self.header.add_action_widget(self.form.btn_save)
-        hw_row.addWidget(self.header, 1)
-        hw_row.addStretch(0)
 
-        self.body.addWidget(header_wrap)
+        self.body.addWidget(self.header)
         self.form.saved.connect(self.settings_saved)
         self.body.addWidget(self.form)
         self.body.addStretch()
