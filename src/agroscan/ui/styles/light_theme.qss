@@ -684,7 +684,8 @@ QDateEdit#FormField::down-arrow:disabled {
     padding: 4px;
 }
 
-#FormSpin {
+QSpinBox#FormSpin,
+QDoubleSpinBox#FormSpin {
     background-color: #FFFFFF;
     border: 1px solid #CBD5E1;
     border-radius: 8px;
@@ -695,51 +696,71 @@ QDateEdit#FormField::down-arrow:disabled {
     selection-background-color: #2563EB;
     selection-color: #FFFFFF;
 }
-#FormSpin:hover {
+QSpinBox#FormSpin:hover,
+QDoubleSpinBox#FormSpin:hover {
     border: 1px solid #94A3B8;
 }
-#FormSpin:focus {
+QSpinBox#FormSpin:focus,
+QDoubleSpinBox#FormSpin:focus {
     border: 1px solid #2563EB;
 }
-#FormSpin:disabled {
+QSpinBox#FormSpin:disabled,
+QDoubleSpinBox#FormSpin:disabled {
     background-color: #F8FAFC;
     color: #94A3B8;
     border: 1px solid #E2E8F0;
 }
-#FormSpin::up-button {
-    subcontrol-origin: border;
+QSpinBox#FormSpin::up-button,
+QDoubleSpinBox#FormSpin::up-button {
+    subcontrol-origin: padding;
     subcontrol-position: top right;
-    width: 24px;
-    border-left: 1px solid #E2E8F0;
-    border-bottom: 1px solid #E2E8F0;
-    border-top-right-radius: 7px;
-    background-color: #F8FAFC;
+    width: 22px;
+    right: 3px;
+    top: 2px;
+    border: none;
+    border-radius: 4px;
+    background-color: transparent;
 }
-#FormSpin::down-button {
-    subcontrol-origin: border;
+QSpinBox#FormSpin::down-button,
+QDoubleSpinBox#FormSpin::down-button {
+    subcontrol-origin: padding;
     subcontrol-position: bottom right;
-    width: 24px;
-    border-left: 1px solid #E2E8F0;
-    border-bottom-right-radius: 7px;
-    background-color: #F8FAFC;
+    width: 22px;
+    right: 3px;
+    bottom: 2px;
+    border: none;
+    border-radius: 4px;
+    background-color: transparent;
 }
-#FormSpin::up-button:hover,
-#FormSpin::down-button:hover {
+QSpinBox#FormSpin::up-button:hover,
+QDoubleSpinBox#FormSpin::up-button:hover,
+QSpinBox#FormSpin::down-button:hover,
+QDoubleSpinBox#FormSpin::down-button:hover {
     background-color: #EFF6FF;
 }
-#FormSpin::up-button:pressed,
-#FormSpin::down-button:pressed {
+QSpinBox#FormSpin::up-button:pressed,
+QDoubleSpinBox#FormSpin::up-button:pressed,
+QSpinBox#FormSpin::down-button:pressed,
+QDoubleSpinBox#FormSpin::down-button:pressed {
     background-color: #DBEAFE;
 }
-#FormSpin::up-arrow {
+QSpinBox#FormSpin::up-arrow,
+QDoubleSpinBox#FormSpin::up-arrow {
     image: url(styles/spin_plus.svg);
     width: 10px;
     height: 10px;
 }
-#FormSpin::down-arrow {
+QSpinBox#FormSpin::down-arrow,
+QDoubleSpinBox#FormSpin::down-arrow {
     image: url(styles/spin_minus.svg);
     width: 10px;
     height: 10px;
+}
+QSpinBox#FormSpin::up-arrow:disabled,
+QDoubleSpinBox#FormSpin::up-arrow:disabled,
+QSpinBox#FormSpin::down-arrow:disabled,
+QDoubleSpinBox#FormSpin::down-arrow:disabled {
+    image: none;
 }
 
 #FormDivider {
