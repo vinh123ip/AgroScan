@@ -73,23 +73,20 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "zone.short.inner": {"en": "Inner", "vi": "Trong"},
 
     # Dashboard (3.4.5.2)
-    "dashboard.title": {"en": "Dashboard", "vi": "Bảng điều khiển"},
-    "dashboard.subtitle": {
-        "en": "Bilingual order progress, review status breakdown, and recent inspection activity.",
-        "vi": "Tiến độ đơn hàng song ngữ, trạng thái kiểm duyệt và hoạt động kiểm định gần đây.",
-    },
-    "dashboard.kpi.today": {"en": "BOXES INSPECTED TODAY", "vi": "HỘP KIỂM ĐỊNH HÔM NAY"},
-    "dashboard.kpi.today_note": {"en": "{total} in total", "vi": "Tổng cộng {total} phiên"},
+    "dashboard.title": {"en": "Dashboard", "vi": "Tổng quan"},
+    "dashboard.subtitle": {"en": "", "vi": ""},
+    "dashboard.kpi.today": {"en": "INSPECTED TODAY", "vi": "KIỂM ĐỊNH HÔM NAY"},
+    "dashboard.kpi.today_note": {"en": "{total} total", "vi": "Tổng cộng {total} phiên"},
     "dashboard.kpi.pending": {"en": "PENDING REVIEW", "vi": "CHỜ PHÊ DUYỆT"},
-    "dashboard.kpi.pending_note": {"en": "Awaiting reviewer · {reinspect} re-inspect", "vi": "Chờ duyệt · {reinspect} kiểm tra lại"},
+    "dashboard.kpi.pending_note": {"en": "{reinspect} re-inspect", "vi": "{reinspect} kiểm tra lại"},
     "dashboard.kpi.passed": {"en": "PASSED", "vi": "ĐẠT CHUẨN"},
     "dashboard.kpi.failed": {"en": "FAILED", "vi": "KHÔNG ĐẠT"},
-    "dashboard.kpi.confirmed": {"en": "Confirmed by reviewer", "vi": "Đã xác nhận bởi người duyệt"},
+    "dashboard.kpi.confirmed": {"en": "Confirmed", "vi": "Đã xác nhận"},
     "dashboard.review_status_section": {"en": "Review Status Breakdown", "vi": "Phân bổ Trạng thái Kiểm duyệt"},
     "dashboard.review_status.pending": {"en": "Pending First Review: {n}", "vi": "Chờ duyệt lần đầu: {n}"},
-    "dashboard.review_status.reinspect": {"en": "Re-inspect Required: {n}", "vi": "Yêu cầu kiểm tra lại: {n}"},
-    "dashboard.review_status.passed": {"en": "Approved (Pass): {n}", "vi": "Đã duyệt Đạt: {n}"},
-    "dashboard.review_status.failed": {"en": "Rejected (Fail): {n}", "vi": "Đã từ chối (Lỗi): {n}"},
+    "dashboard.review_status.reinspect": {"en": "Re-inspect: {n}", "vi": "Kiểm tra lại: {n}"},
+    "dashboard.review_status.passed": {"en": "Approved (Pass): {n}", "vi": "Đã duyệt (Đạt): {n}"},
+    "dashboard.review_status.failed": {"en": "Rejected (Fail): {n}", "vi": "Từ chối (Lỗi): {n}"},
     "dashboard.order_progress_section": {"en": "Order Progress & Review Status", "vi": "Tiến độ Đơn hàng & Trạng thái Duyệt"},
     "dashboard.recent_section": {"en": "Recent Activity", "vi": "Hoạt động Gần đây"},
     "dashboard.col.order": {"en": "Order", "vi": "Mã đơn"},
@@ -114,7 +111,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "live.coverage.active_side": {"en": "Capture Side:", "vi": "Góc chụp:"},
     "live.coverage.auto_advance": {"en": "Auto-advance side", "vi": "Tự chuyển góc tiếp"},
     "detail.audit_filter": {"en": "Filter timeline by actor, action or date", "vi": "Lọc nhật ký theo người, hành động hoặc ngày"},
-    "dashboard.lot_decision": {"en": "Signed lot decision", "vi": "Kết luận lô đã ký"},
+    "dashboard.lot_decision": {"en": "Lot Decision", "vi": "Kết luận lô"},
     "dashboard.exception": {"en": "Exception", "vi": "Ngoại lệ"},
     "live.import": {"en": "Import", "vi": "Nhập ảnh"},
     "live.import_preview.title": {"en": "Preview Imported Image", "vi": "Xem trước ảnh nhập"},
@@ -147,16 +144,16 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "evidence.more_tile_hint": {"en": "Show all {total}", "vi": "Xem cả {total} ảnh"},
     "evidence.show_fewer": {"en": "Show fewer images", "vi": "Thu gọn ảnh"},
     "evidence.click_to_view": {"en": "EVIDENCE IMAGES · CLICK TO VIEW", "vi": "ẢNH BẰNG CHỨNG · BẤM ĐỂ XEM"},
-    "detail.more_details": {"en": "More details", "vi": "Xem thêm chi tiết"},
-    "detail.fewer_details": {"en": "Fewer details", "vi": "Thu gọn chi tiết"},
+    "detail.more_details": {"en": "More details →", "vi": "Xem chi tiết →"},
+    "detail.fewer_details": {"en": "Fewer details ↑", "vi": "Thu gọn ↑"},
     "detail.tab_evidence": {"en": "Evidence", "vi": "Bằng chứng"},
-    "detail.tab_audit": {"en": "Audit and notes", "vi": "Nhật ký và ghi chú"},
+    "detail.tab_audit": {"en": "Audit & notes", "vi": "Nhật ký & ghi chú"},
     "detail.objects_summary": {"en": "{n} objects · {clear} clear", "vi": "{n} vật thể · {clear} đạt"},
     "detail.objects_summary_issues": {"en": "{n} objects · {clear} clear · {issues}", "vi": "{n} vật thể · {clear} đạt · {issues}"},
     "review.lot_open_btn": {"en": "Open lot signing →", "vi": "Mở ký lô →"},
-    "review.lot_card_hint": {"en": "{lot} · {done}/{total} boxes reviewed.", "vi": "{lot} · đã duyệt {done}/{total} hộp."},
+    "review.lot_card_hint": {"en": "{lot} · {done}/{total}", "vi": "{lot} · {done}/{total}"},
     "review.lot_dialog_title": {"en": "Lot finalization and digital signature", "vi": "Chốt lô và ký số"},
-    "review.reason_placeholder": {"en": "Reason (required if you differ from AI, or re-inspect)", "vi": "Lý do (bắt buộc nếu khác AI hoặc kiểm lại)"},
+    "review.reason_placeholder": {"en": "Reason (required if overriding AI or re-inspect)...", "vi": "Lý do (bắt buộc nếu khác AI hoặc kiểm lại)..."},
     "review.col_box": {"en": "Box", "vi": "Hộp"},
     "review.col_product": {"en": "Product", "vi": "Sản phẩm"},
     "review.col_ai": {"en": "AI", "vi": "AI"},
@@ -177,7 +174,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "intake.find_order_btn": {"en": "Find order", "vi": "Tìm đơn"},
     "intake.qr_scan_btn": {"en": "QR Scan", "vi": "Quét QR"},
-    "intake.qr_demo_btn": {"en": "QR Demo…", "vi": "QR Demo…"},
+    "intake.qr_demo_btn": {"en": "QR Demo", "vi": "QR Demo"},
     "intake.head_smart_header": {
         "en": "Matching orders",
         "vi": "Đơn hàng phù hợp",
@@ -221,10 +218,10 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "intake.lot_boxes_only": {"en": "{boxes} boxes", "vi": "{boxes} thùng"},
     "intake.order_details_expand": {"en": "Order details  ⌄", "vi": "Chi tiết đơn  ⌄"},
     "intake.order_details_collapse": {"en": "Order details  ⌃", "vi": "Chi tiết đơn  ⌃"},
-    "intake.scan_box_label": {"en": "Scan QR on box", "vi": "Quét QR trên thùng"},
+    "intake.scan_box_label": {"en": "Scan box QR", "vi": "Quét QR thùng"},
     "intake.scan_box_placeholder": {
-        "en": "Waiting for box code scan…",
-        "vi": "Chờ quét mã thùng...",
+        "en": "Scan box QR...",
+        "vi": "Quét mã QR thùng...",
     },
     "intake.col.box_code": {"en": "Box code", "vi": "Mã thùng"},
     "intake.col.status": {"en": "Status", "vi": "Trạng thái"},
@@ -233,9 +230,9 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "intake.box_status.draft_locked": {"en": "■  Draft (locked)", "vi": "■  Nháp đang khóa"},
     "intake.box_status.uninspected": {"en": "●  Not inspected", "vi": "●  Chưa kiểm định"},
     "intake.box_status.pending": {"en": "●  Pending review", "vi": "●  Chờ phê duyệt"},
-    "intake.box_status.reinspect": {"en": "↻  Re-inspect", "vi": "↻  Cần kiểm lại"},
-    "intake.box_status.passed": {"en": "✔  Completed · Pass", "vi": "✔  Đã hoàn tất · Đạt"},
-    "intake.box_status.failed": {"en": "✖  Completed · Fail", "vi": "✖  Đã hoàn tất · Lỗi"},
+    "intake.box_status.reinspect": {"en": "↺  Re-inspect", "vi": "↺  Cần kiểm lại"},
+    "intake.box_status.passed": {"en": "✓  Completed · Pass", "vi": "✓  Đã hoàn tất · Đạt"},
+    "intake.box_status.failed": {"en": "×  Completed · Fail", "vi": "×  Đã hoàn tất · Lỗi"},
     "intake.box_status.not_sampled": {"en": "—  Not in sample", "vi": "—  Ngoài mẫu"},
     "intake.resume_btn": {"en": "Resume inspection  →", "vi": "Tiếp tục kiểm định  →"},
     "intake.start_btn": {"en": "Start inspection  →", "vi": "Bắt đầu kiểm định  →"},
@@ -300,7 +297,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Box {box} belongs to order {other}, not open order {current}.",
         "vi": "Mã thùng {box} thuộc đơn {other}, không khớp đơn {current} đang mở.",
     },
-    "live.coverage.complete": {"en": "✔  {covered}/{total} suggested views tagged", "vi": "✔  Đã gắn nhãn {covered}/{total} góc gợi ý"},
+    "live.coverage.complete": {"en": "✓  {covered}/{total} suggested views tagged", "vi": "✓  Đã gắn nhãn {covered}/{total} góc gợi ý"},
     "live.coverage.incomplete": {"en": "{covered}/{total} suggested views tagged · Remaining: {missing}", "vi": "Đã gắn nhãn {covered}/{total} góc gợi ý · Còn lại: {missing}"},
     "live.capture_btn": {"en": "●  Capture Evidence (F5)", "vi": "●  Chụp bằng chứng (F5)"},
     "live.deep_btn": {"en": "Deep Analysis (Qwen-VL)", "vi": "Phân tích sâu (Qwen-VL)"},
@@ -312,27 +309,25 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "vi": "Độ phủ toàn hộp hiện đạt {pct}% ({covered}/{total} mặt bắt buộc).\nCòn thiếu mặt: {missing}.\n\nBạn vẫn muốn tiếp tục hoàn tất phiên kiểm định?",
     },
     "live.overlay_toggle": {"en": "Live Overlays", "vi": "Lớp phủ trực tiếp"},
-    "live.batch.title": {"en": "Physical Sub-Batches & Count Control", "vi": "Phân lô vật lý (Batch) & Ảnh đếm"},
-    "live.batch.active": {"en": "Batch:", "vi": "Batch:"},
+    "live.overlay_toggle_short": {"en": "Overlays", "vi": "Lớp phủ"},
+    "live.batch.title": {"en": "Sub-Batches & Count Control", "vi": "Phân lô vật lý (Batch) & Ảnh đếm"},
+    "live.batch.active": {"en": "Batch", "vi": "Batch"},
     "live.batch.add_btn": {"en": "+ New Batch", "vi": "+ Thêm Batch"},
-    "live.batch.remove_btn": {"en": "✕ Remove Empty", "vi": "✕ Xóa Batch trống"},
+    "live.batch.remove_btn": {"en": "× Remove Empty", "vi": "× Xóa Batch trống"},
     "live.batch.mark_count": {"en": "Count image", "vi": "Ảnh đếm chính"},
     "live.batch.note_placeholder": {
-        "en": "Optional batch note (e.g. Top tray layer 1)…",
-        "vi": "Ghi chú batch (VD: Khay lớp trên 1)…",
+        "en": "Batch note (optional)...",
+        "vi": "Ghi chú batch (tùy chọn)...",
     },
     "live.batch.summary": {
-        "en": "{batches} batch(es) · {counted}/{batches} counted · Box total: {total} items",
-        "vi": "{batches} batch · Đã đếm {counted}/{batches} · Tổng toàn hộp: {total} vật thể",
+        "en": "{counted}/{batches} counted · Box total: {total} items",
+        "vi": "Đã đếm {counted}/{batches} · Tổng toàn hộp: {total} vật thể",
     },
-    "live.realtime.cumulative_key": {"en": "OFFICIAL BOX TOTAL (BATCHES)", "vi": "TỔNG ĐẾM TOÀN HỘP (CÁC BATCH)"},
+    "live.realtime.cumulative_key": {"en": "OFFICIAL BOX TOTAL", "vi": "TỔNG ĐẾM TOÀN HỘP"},
 
     # Review Queue (3.4.4.2 / 3.4.6.2)
     "review.title": {"en": "Review Queue", "vi": "Hàng đợi phê duyệt"},
-    "review.subtitle": {
-        "en": "Sessions waiting for a reviewer decision. Oldest first. Shortcuts: Ctrl+1 Pass · Ctrl+2 Fail · Ctrl+3 Re-inspect.",
-        "vi": "Các phiên đang chờ người kiểm duyệt xác nhận (cũ nhất trước). Phím tắt: Ctrl+1 Đạt · Ctrl+2 Lỗi · Ctrl+3 Kiểm lại.",
-    },
+    "review.subtitle": {"en": "", "vi": ""},
     "review.pending_count": {"en": "{n} PENDING", "vi": "{n} CHỜ DUYỆT"},
     "review.empty": {"en": "Select a session from the queue to review it.", "vi": "Chọn một phiên trong danh sách để kiểm duyệt."},
     "review.decision_card": {"en": "Your Decision", "vi": "Quyết định phê duyệt"},
@@ -340,14 +335,11 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
 
     # History Explorer, Versioned History, Audit Detail & Attributed Notes (3.4.5.9)
     "history.title": {"en": "Inspection History", "vi": "Lịch sử kiểm định"},
-    "history.subtitle": {
-        "en": "Explore versioned box inspections, audit timelines, attributed notes, and PDF certificates.",
-        "vi": "Tra cứu lịch sử phiên bản kiểm định theo hộp, nhật ký kiểm toán, ghi chú định danh và xuất biên bản PDF.",
-    },
+    "history.subtitle": {"en": "", "vi": ""},
     "history.filter_card": {"en": "Search & Filter", "vi": "Tìm kiếm & Bộ lọc"},
     "history.search_placeholder": {
-        "en": "Search by Box Code (e.g. AGS:DH00123-01/10) or Session ID…",
-        "vi": "Tìm theo Mã hộp (VD: AGS:DH00123-01/10) hoặc Mã phiên…",
+        "en": "Search Box Code or Session ID...",
+        "vi": "Tìm theo Mã hộp hoặc Mã phiên...",
     },
     "history.all_products": {"en": "All Products", "vi": "Tất cả sản phẩm"},
     "history.all_statuses": {"en": "All Statuses", "vi": "Tất cả trạng thái"},
@@ -356,12 +348,9 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "history.view.grouped": {"en": "Latest per Box", "vi": "Nhóm theo Hộp"},
     "history.date_filter": {"en": "Date range", "vi": "Lọc ngày"},
     "history.reset": {"en": "Reset", "vi": "Đặt lại"},
-    "history.export_cert": {"en": "📄  Export Certificate PDF", "vi": "📄  Xuất biên bản PDF"},
-    "history.count_found": {"en": "{n} SESSIONS FOUND ({boxes} BOXES)", "vi": "TÌM THẤY {n} PHIÊN ({boxes} HỘP)"},
-    "history.scroll_hint": {
-        "en": "Select a session row below and scroll down with the mouse wheel to inspect full details.",
-        "vi": "Chọn một dòng phiên bên dưới và lăn chuột xuống để xem toàn bộ chi tiết hồ sơ.",
-    },
+    "history.export_cert": {"en": "Export Certificate PDF", "vi": "Xuất biên bản PDF"},
+    "history.count_found": {"en": "{n} SESSIONS ({boxes} BOXES)", "vi": "{n} PHIÊN ({boxes} HỘP)"},
+    "history.scroll_hint": {"en": "", "vi": ""},
     "history.empty": {"en": "Select an inspection session from the table to view full details.", "vi": "Chọn một phiên kiểm định trong bảng để xem chi tiết."},
     "history.col.ver": {"en": "Ver", "vi": "Phiên bản"},
     "history.col.session": {"en": "Session ID", "vi": "Mã phiên"},
@@ -387,12 +376,21 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "detail.notes_empty": {"en": "No attributed notes recorded yet.", "vi": "Chưa có ghi chú nào cho phiên này."},
 
     # Settings
-    "settings.title": {"en": "Settings", "vi": "Cài đặt hệ thống"},
-    "settings.subtitle": {
-        "en": "Server addresses, AI service, image storage, camera and display language for this workstation.",
-        "vi": "Địa chỉ máy chủ, dịch vụ AI, kho lưu ảnh, camera và ngôn ngữ hiển thị cho trạm làm việc.",
+    "settings.title": {"en": "Settings", "vi": "Cài đặt"},
+    "settings.subtitle": {"en": "", "vi": ""},
+    "settings.language_label": {"en": "Language", "vi": "Ngôn ngữ"},
+    "settings.workstation_section": {"en": "Workstation & Display", "vi": "Trạm làm việc & Hiển thị"},
+    "settings.theme_label": {"en": "Appearance Theme", "vi": "Giao diện"},
+    "settings.theme.light": {"en": "Light Mode", "vi": "Giao diện sáng"},
+    "settings.theme.dark": {"en": "Dark Mode", "vi": "Giao diện tối"},
+    "settings.health_section": {"en": "Service Health", "vi": "Trạng thái dịch vụ"},
+    "settings.advanced_title": {
+        "en": "Infrastructure & Server Connections (Advanced)",
+        "vi": "Kết nối Hạ tầng & Máy chủ (Nâng cao)",
     },
-    "settings.language_label": {"en": "Display Language", "vi": "Ngôn ngữ hiển thị"},
+    "settings.env_badge": {"en": "Managed via .env", "vi": "Cấu hình qua .env"},
+    "settings.expand_edit": {"en": "Expand to edit", "vi": "Mở rộng chỉnh sửa"},
+    "settings.collapse_edit": {"en": "Collapse", "vi": "Thu gọn"},
     "settings.save": {"en": "Save Settings", "vi": "Lưu cài đặt"},
     "settings.revert": {"en": "Revert", "vi": "Hoàn tác"},
     "settings.test_all": {"en": "Test All", "vi": "Kiểm tra tất cả"},
@@ -431,8 +429,8 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "vi": "{total} phiên · {days} ngày phát sinh",
     },
     "chart.progress.summary": {
-        "en": "{done}/{total} slots reviewed ({pct}%)",
-        "vi": "Đã duyệt {done}/{total} mẫu ({pct}%)",
+        "en": "{done}/{total} slots ({pct}%)",
+        "vi": "{done}/{total} mẫu ({pct}%)",
     },
     "chart.progress.unlocked": {"en": "Unlocked (N={n})", "vi": "Chưa khóa (N={n})"},
     "chart.progress.more": {
@@ -463,26 +461,23 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
 
     # Reports & Analytics Page
     "reports.title": {"en": "Reports & Analytics", "vi": "Báo cáo & Phân tích"},
-    "reports.subtitle": {
-        "en": "Database Design v1.2 lot sampling progress, 15-table record inventory, daily outcomes, and PDF/Excel exports.",
-        "vi": "Tiến độ lấy mẫu lô hàng Database v1.2, kiểm kê 15 bảng dữ liệu, xu hướng theo ngày và xuất PDF/Excel.",
-    },
-    "reports.filter_card": {"en": "Filter & Export Controls", "vi": "Bộ lọc & Xuất Báo cáo"},
-    "reports.product_label": {"en": "Product:", "vi": "Sản phẩm:"},
-    "reports.from_label": {"en": "From:", "vi": "Từ ngày:"},
-    "reports.to_label": {"en": "To:", "vi": "Đến ngày:"},
+    "reports.subtitle": {"en": "", "vi": ""},
+    "reports.filter_card": {"en": "Filter & Export", "vi": "Bộ lọc & Xuất báo cáo"},
+    "reports.product_label": {"en": "Product", "vi": "Sản phẩm"},
+    "reports.from_label": {"en": "From", "vi": "Từ"},
+    "reports.to_label": {"en": "To", "vi": "Đến"},
     "reports.all_products": {"en": "All Products", "vi": "Tất cả sản phẩm"},
     "reports.apply_filter": {"en": "Apply Filter", "vi": "Áp dụng lọc"},
-    "reports.export_excel": {"en": "📊  Export Excel (.xlsx)", "vi": "📊  Xuất Excel (.xlsx)"},
-    "reports.export_pdf": {"en": "📄  Export PDF", "vi": "📄  Xuất PDF"},
+    "reports.export_excel": {"en": "Export Excel", "vi": "Xuất Excel"},
+    "reports.export_pdf": {"en": "Export PDF", "vi": "Xuất PDF"},
     "reports.scope_summary": {
-        "en": "{backend}  ·  {tables} base tables & {views} views  ·  Excel: 4 sheets, PDF: detailed",
-        "vi": "{backend}  ·  {tables} bảng cơ sở & {views} view  ·  Excel: 4 sheet, PDF: chi tiết",
+        "en": "Excel (.xlsx) & PDF summary exports apply the active product and date range.",
+        "vi": "Báo cáo Excel (.xlsx) & PDF tổng hợp áp dụng theo bộ lọc sản phẩm và ngày hiện tại.",
     },
     "reports.kpi.lots": {"en": "LOTS & ORDERS", "vi": "LÔ & ĐƠN HÀNG"},
     "reports.kpi.lots_sub": {
-        "en": "{locked} locked plans · {signed} signed",
-        "vi": "{locked} kế hoạch khóa · {signed} đã ký",
+        "en": "{locked} locked · {signed} signed",
+        "vi": "{locked} đã khóa · {signed} đã ký",
     },
     "reports.kpi.slots": {"en": "ACTIVE SAMPLE SLOTS", "vi": "MẪU KIỂM ĐỊNH HIỆU LỰC"},
     "reports.kpi.slots_sub": {
@@ -496,8 +491,8 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "reports.kpi.pass_rate": {"en": "SAMPLE PASS RATE", "vi": "TỶ LỆ MẪU ĐẠT"},
     "reports.kpi.pass_rate_sub": {
-        "en": "{tables} tables · {views} views synced",
-        "vi": "Đồng bộ {tables} bảng · {views} view",
+        "en": "{passed} passed of {reviewed} reviewed",
+        "vi": "{passed} đạt trên {reviewed} mẫu đã duyệt",
     },
     "reports.trend_chart_section": {
         "en": "Daily Inspection Outcome Trends",
@@ -512,27 +507,45 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "vi": "Tiến độ Lấy mẫu Lô & Đơn hàng (n / N)",
     },
     "reports.lot_summary_section": {
-        "en": "Lot & Order Sampling Summary (Database v1.2)",
-        "vi": "Bảng Tổng hợp Lấy mẫu Lô & Đơn hàng (Database v1.2)",
+        "en": "Lot & Order Sampling Summary",
+        "vi": "Tổng hợp Lấy mẫu Lô & Đơn hàng",
     },
     "reports.schema_section": {
-        "en": "Database Design v1.2 Schema & Record Counts (15 Tables · 3 Views)",
-        "vi": "Kiểm kê Lược đồ Database v1.2 & Số Bản ghi (15 Bảng · 3 View)",
+        "en": "System Record Inventory (Diagnostics)",
+        "vi": "Kiểm kê Bản ghi Hệ thống (Chẩn đoán)",
     },
     "reports.daily_section": {
         "en": "Daily Inspection Outcomes",
-        "vi": "Bảng Kết quả Kiểm định theo Ngày",
+        "vi": "Kết quả Kiểm định theo Ngày",
     },
     "reports.history_section": {"en": "Export History", "vi": "Lịch sử Xuất Báo cáo"},
-    "reports.signed_lot_label": {"en": "Signed Lot:", "vi": "Lô đã ký:"},
+    "reports.signed_lot_label": {"en": "Signed Lot", "vi": "Lô đã ký"},
     "reports.export_signed_pdf": {
-        "en": "🔏  Export Signed-Lot PDF (EN)",
-        "vi": "🔏  Xuất PDF Lô đã ký (EN)",
+        "en": "Export Signed-Lot PDF (EN)",
+        "vi": "Xuất PDF Lô đã ký (EN)",
     },
     "reports.include_trend": {
-        "en": "Include daily trend summary",
-        "vi": "Kèm tóm tắt xu hướng theo ngày",
+        "en": "Daily trend summary",
+        "vi": "Kèm xu hướng theo ngày",
     },
+    "reports.demo_dataset": {"en": "● Demo Dataset", "vi": "● Dữ liệu Demo"},
+    "reports.live_dataset": {"en": "● Live Database", "vi": "● Cơ sở dữ liệu thực"},
+
+    # Contextual Quick Help & UI Zoom (Topbar ? / F1)
+    "header.help_tooltip": {
+        "en": "Quick Help & Keyboard Shortcuts (F1)",
+        "vi": "Hướng dẫn nhanh & Phím tắt (F1)",
+    },
+    "header.theme_to_dark": {"en": "Switch to Dark Mode", "vi": "Chuyển sang giao diện tối"},
+    "header.theme_to_light": {"en": "Switch to Light Mode", "vi": "Chuyển sang giao diện sáng"},
+    "help.dialog_title": {"en": "Quick Help & Shortcuts", "vi": "Trợ giúp nhanh & Phím tắt"},
+    "help.global_shortcuts_title": {"en": "GLOBAL SHORTCUTS", "vi": "PHÍM TẮT TOÀN CỤC"},
+    "help.page_guide_title": {"en": "CURRENT PAGE GUIDE", "vi": "HƯỚNG DẪN TRANG HIỆN TẠI"},
+    "detail.session_summary": {"en": "Session Summary", "vi": "Thông tin phiên"},
+    "detail.more_fields": {"en": "More details ({n}) ⌄", "vi": "Chi tiết khác ({n}) ⌄"},
+    "detail.fewer_fields": {"en": "Hide extra details ⌃", "vi": "Ẩn chi tiết phụ ⌃"},
+    "detail.pending_signoff": {"en": "Pending final reviewer sign-off", "vi": "Chờ người phê duyệt xác nhận cuối"},
+    "detail.inspect_evidence": {"en": "Inspect Evidence", "vi": "Xem ảnh bằng chứng"},
     "reports.no_signed_lots": {
         "en": "No signed lots available",
         "vi": "Chưa có lô nào được ký",
@@ -602,7 +615,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Recoverable Error / Manual Fallback",
         "vi": "Lỗi có thể thử lại / Chuyển kiểm thủ công",
     },
-    "handoff.retry_btn": {"en": "↻  Retry AI Step", "vi": "↻  Thử lại bước AI"},
+    "handoff.retry_btn": {"en": "↺  Retry AI Step", "vi": "↺  Thử lại bước AI"},
     "handoff.manual_reason_label": {
         "en": "Manual fallback reason:",
         "vi": "Lý do chuyển kiểm thủ công:",
@@ -612,8 +625,8 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "vi": "Ghi rõ lý do chuyển sang đánh giá thủ công (VD: VLM timeout, model chỉ đếm)…",
     },
     "handoff.back_retry_btn": {
-        "en": "↻  Retry in Live Inspection",
-        "vi": "↻  Quay lại thử lại AI",
+        "en": "↺  Retry in Live Inspection",
+        "vi": "↺  Quay lại thử lại AI",
     },
     "detail.manual_fallback": {
         "en": "Manual fallback reason",
@@ -670,8 +683,13 @@ def tr(key: str, lang: Optional[str] = None, **kwargs: object) -> str:
     entry = _TRANSLATIONS.get(key)
     if entry is None:
         return key
-    template = entry.get(active) or entry.get("en") or key
-    if kwargs:
+    if active in entry:
+        template = entry[active]
+    elif "en" in entry:
+        template = entry["en"]
+    else:
+        template = key
+    if kwargs and template:
         try:
             return template.format(**kwargs)
         except Exception:

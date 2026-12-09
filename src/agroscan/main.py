@@ -6,7 +6,8 @@ import sys
 from typing import Optional
 
 import psycopg2
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, Qt, QTimer
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from agroscan.models.user_models import Role
@@ -138,9 +139,12 @@ def main() -> None:
         print(f"Created workstation administrator {args.create_admin.strip().lower()}.")
         return
 
+    QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
+        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+    )
     app = QApplication([sys.argv[0]])
     app.setApplicationName("AgroScan")
-    apply_theme(app)
+    apply_theme(app, 100, theme=settings.load().theme)
     try:
         repo = create_repository(settings, demo=args.demo)
     except ValueError as exc:

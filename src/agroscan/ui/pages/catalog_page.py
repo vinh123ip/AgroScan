@@ -12,12 +12,14 @@ editor configures thresholds; it does not change how they are evaluated.
 from typing import Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
-    QFormLayout,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -36,7 +38,7 @@ from agroscan.models.inspection_models import DefectCriterion, Product
 from agroscan.services.catalog_validation import parse_class_list, validate_product
 from agroscan.services.mock_repository import MockRepository
 from agroscan.ui.components.data_table import DataTable
-from agroscan.ui.components.page_layout import PageHeader, SectionCard, make_hint
+from agroscan.ui.components.page_layout import InfoBadge, PageHeader, SectionCard, make_hint
 
 _ALL_CATEGORIES = "All categories"
 
@@ -62,6 +64,40 @@ def describe_rules(product: Product) -> list[str]:
     return lines
 
 
+class _ProductCellWidget(QWidget):
+    """Two-line cell for Catalog product list: 'Banana · BANANA' + 'banana_defect.onnx'."""
+
+    def __init__(self, product: Product, selected: bool = False, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        col = QVBoxLayout(self)
+        col.setContentsMargins(10, 6, 8, 6)
+        col.setSpacing(2)
+        self.top_lbl = QLabel()
+        self.top_lbl.setTextFormat(Qt.TextFormat.RichText)
+        self._product = product
+        self.sub_lbl = QLabel(product.model_file or "—")
+        col.addWidget(self.top_lbl)
+        col.addWidget(self.sub_lbl)
+        self.set_selected(selected)
+
+    def set_selected(self, selected: bool) -> None:
+        from agroscan.ui.theme import theme_manager
+        if theme_manager().is_dark:
+            name_color = "#7DD3FC" if selected else "#F8FAFC"
+            code_color = "#38BDF8" if selected else "#94A3B8"
+            sub_color = "#7DD3FC" if selected else "#94A3B8"
+        else:
+            name_color = "#1D4ED8" if selected else "#0F172A"
+            code_color = "#2563EB" if selected else "#64748B"
+            sub_color = "#3B82F6" if selected else "#64748B"
+        self.top_lbl.setText(
+            f"<span style='font-size:13px; font-weight:700; color:{name_color};'>{self._product.name}</span>"
+            f" <span style='font-size:12px; font-weight:500; color:{code_color};'>· {self._product.code}</span>"
+        )
+        self.sub_lbl.setStyleSheet(f"font-size: 11px; color: {sub_color}; background: transparent;")
+
+
 class CatalogPage(QWidget):
     """Goods Category & Criteria Editor."""
 
@@ -76,8 +112,11 @@ class CatalogPage(QWidget):
         self._original: Optional[Product] = None   # Product being edited (None = new)
         self._baseline: Optional[Product] = None   # Form state at load, for dirty check
         self._loading = False
+        self._product_cells: list[_ProductCellWidget] = []
         self._init_ui()
         self._connect_signals()
+        from agroscan.ui.theme import theme_manager
+        theme_manager().theme_changed.connect(lambda _t: self._sync_product_cell_selection())
         self.refresh()
 
     # ------------------------------------------------------------------
@@ -86,31 +125,33 @@ class CatalogPage(QWidget):
 
     def _init_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(28, 24, 28, 24)
-        root.setSpacing(16)
-        root.addWidget(PageHeader(
-            "Catalog & Criteria",
-            "Goods categories, products, their dedicated YOLO model and the defect "
-            "criteria used by the rule engine.",
-        ))
+        root.setContentsMargins(28, 20, 28, 22)
+        root.setSpacing(14)
+        root.addWidget(PageHeader("Catalog & Criteria"))
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setObjectName("ReviewSplitter")
         splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(24)
         splitter.addWidget(self._build_list_panel())
         splitter.addWidget(self._build_editor_panel())
-        splitter.setSizes([420, 740])
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([380, 760])
         root.addWidget(splitter, 1)
 
     def _build_list_panel(self) -> QWidget:
-        panel = QWidget()
-        panel.setMinimumWidth(250)
+        panel = QFrame()
+        panel.setObjectName("FormCard")
+        panel.setMinimumWidth(290)
+        panel.setMaximumWidth(440)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(18, 18, 18, 18)
         layout.setSpacing(12)
 
         filter_row = QHBoxLayout()
-        filter_label = QLabel("Goods Category")
+        filter_row.setSpacing(10)
+        filter_label = QLabel("Category")
         filter_label.setObjectName("InlineFormLabel")
         self.category_filter = QComboBox()
         self.category_filter.setObjectName("FormCombo")
@@ -126,7 +167,7 @@ class CatalogPage(QWidget):
         self.search_field = QLineEdit()
         self.search_field.setObjectName("FormField")
         self.search_field.setMinimumWidth(0)
-        self.search_field.setPlaceholderText("Search by code, product name, or YOLO model…")
+        self.search_field.setPlaceholderText("Search product, code, or model...")
         self.search_field.setClearButtonEnabled(True)
         layout.addWidget(self.search_field)
 
@@ -134,117 +175,178 @@ class CatalogPage(QWidget):
         self.count_label.setObjectName("FormSectionTitle")
         layout.addWidget(self.count_label)
 
-        self.product_table = DataTable(["Code", "Name", "Category", "YOLO Model", "Criteria"])
+        self.product_table = DataTable(["Product", "Category", "Criteria"])
+        self.product_table.setAlternatingRowColors(False)
+        self.product_table.verticalHeader().setDefaultSectionSize(54)
+        p_hdr = self.product_table.horizontalHeader()
+        p_hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        p_hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        p_hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        p_hdr.resizeSection(2, 76)
+        hdr2 = self.product_table.horizontalHeaderItem(2)
+        if hdr2 is not None:
+            hdr2.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.product_table, 1)
 
         buttons = QHBoxLayout()
-        self.btn_new = QPushButton("+  New Product")
-        self.btn_new.setObjectName("SecondaryButton")
+        buttons.setSpacing(10)
+        self.btn_new = QPushButton("+ New Product")
+        self.btn_new.setObjectName("PrimaryButton")
+        self.btn_new.setFixedHeight(40)
+        self.btn_new.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_delete = QPushButton("Delete")
         self.btn_delete.setObjectName("DangerButton")
-        for btn in (self.btn_new, self.btn_delete):
-            btn.setFixedHeight(40)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            buttons.addWidget(btn)
-        buttons.addStretch()
+        self.btn_delete.setFixedHeight(40)
+        self.btn_delete.setMinimumWidth(78)
+        self.btn_delete.setCursor(Qt.CursorShape.PointingHandCursor)
+        buttons.addWidget(self.btn_new, 1)
+        buttons.addWidget(self.btn_delete, 0)
         layout.addLayout(buttons)
         return panel
 
     def _build_editor_panel(self) -> QScrollArea:
         scroll = QScrollArea()
         scroll.setObjectName("PageScrollArea")
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setWidgetResizable(True)
         scroll.setMinimumWidth(340)
+
+        outer_content = QWidget()
+        outer_content.setObjectName("ScrollContent")
+        outer_content.setMinimumWidth(0)
+        outer_layout = QHBoxLayout(outer_content)
+        outer_layout.setContentsMargins(0, 0, 8, 0)
+        outer_layout.setSpacing(0)
+
         content = QWidget()
         content.setObjectName("ScrollContent")
         content.setMinimumWidth(0)
+        content.setMaximumWidth(720)
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(4, 0, 12, 0)
-        layout.setSpacing(18)
+        layout.setContentsMargins(0, 0, 0, 12)
+        layout.setSpacing(14)
 
+        head_row = QHBoxLayout()
+        head_row.setSpacing(12)
         self.editor_title = QLabel("")
         self.editor_title.setObjectName("PageTitleSmall")
         self.editor_title.setWordWrap(True)
-        layout.addWidget(self.editor_title)
+        head_row.addWidget(self.editor_title, 1)
         self.usage_label = QLabel("")
-        self.usage_label.setObjectName("WarningNote")
-        self.usage_label.setWordWrap(True)
-        layout.addWidget(self.usage_label)
+        self.usage_label.setObjectName("MockBadge")
+        self.usage_label.setStyleSheet("padding: 6px 12px; border-radius: 12px; font-size: 11px; letter-spacing: 0.2px;")
+        self.usage_label.setWordWrap(False)
+        head_row.addWidget(self.usage_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addLayout(head_row)
 
-        # General
-        general = SectionCard("Product")
-        form = QFormLayout()
-        form.setSpacing(14)
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-        self.code_field = self._line("e.g.  BANANA")
-        self.name_field = self._line("e.g.  Banana")
+        # Product Configuration (clean 2-column grid + Detect Classes ⓘ)
+        general = SectionCard("Product Configuration")
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(10)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+
+        self.code_field = self._line("e.g. BANANA")
+        self.name_field = self._line("e.g. Banana")
         self.category_field = QComboBox()
         self.category_field.setObjectName("FormCombo")
         self.category_field.setMinimumWidth(0)
         self.category_field.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
-        self.category_field.setMinimumContentsLength(8)
+        self.category_filter.setMinimumContentsLength(8)
         self.category_field.setEditable(True)
         self.category_field.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.category_field.lineEdit().setPlaceholderText("Choose or type a new category")
-        self.model_field = self._line("e.g.  banana_defect.onnx")
-        self.classes_field = self._line("e.g.  fresh, bruised, rotten")
-        form.addRow(self._label("Code"), self.code_field)
-        form.addRow(self._label("Name"), self.name_field)
-        form.addRow(self._label("Goods Category"), self.category_field)
-        form.addRow(self._label("YOLO Model File"), self.model_field)
-        form.addRow(self._label("Detect Classes"), self.classes_field)
-        general.body.addLayout(form)
-        general.body.addWidget(make_hint(
-            "Detect classes must match the classes the YOLO model returns. "
-            "List the healthy class first, then the defect classes (comma separated)."
-        ))
+        self.category_field.lineEdit().setPlaceholderText("Choose or type category")
+        self.model_field = self._line("e.g. banana_defect.onnx")
+        self.classes_field = self._line("e.g. fresh, bruised, rotten")
+
+        grid.addWidget(self._field_cell("Code", self.code_field), 0, 0)
+        grid.addWidget(self._field_cell("Goods Category", self.category_field), 0, 1)
+        grid.addWidget(self._field_cell("Name", self.name_field), 1, 0)
+        grid.addWidget(self._field_cell("YOLO Model File", self.model_field), 1, 1)
+
+        classes_cell = QWidget()
+        cc_lay = QVBoxLayout(classes_cell)
+        cc_lay.setContentsMargins(0, 0, 0, 0)
+        cc_lay.setSpacing(6)
+        cc_hdr = QHBoxLayout()
+        cc_hdr.setContentsMargins(0, 0, 0, 0)
+        cc_hdr.setSpacing(6)
+        cc_lbl = QLabel("Detect Classes")
+        cc_lbl.setObjectName("InlineFormLabel")
+        cc_info = InfoBadge(
+            "Detect classes must match the exact class names returned by the YOLO ONNX model.\n"
+            "List the healthy/conforming class first, followed by defect classes (comma-separated, e.g. fresh, bruised, rotten).",
+            title="Detect Classes Rule",
+        )
+        cc_hdr.addWidget(cc_lbl)
+        cc_hdr.addWidget(cc_info)
+        cc_hdr.addStretch(1)
+        cc_lay.addLayout(cc_hdr)
+        cc_lay.addWidget(self.classes_field)
+        grid.addWidget(classes_cell, 2, 0, 1, 2)
+
+        general.body.addLayout(grid)
         layout.addWidget(general)
 
-        # Needs Review thresholds
-        review = SectionCard("Needs Review Thresholds")
-        review_form = QFormLayout()
-        review_form.setSpacing(14)
+        # Needs Review thresholds (clean 2-column row + ⓘ info tooltip)
+        review = SectionCard(
+            "Needs Review Thresholds",
+            info_tooltip=(
+                "If detected objects fall below Minimum Objects or mean confidence is below "
+                "Minimum Mean Confidence, the box is flagged as Needs Review and deep analysis is suggested."
+            ),
+        )
+        rev_grid = QGridLayout()
+        rev_grid.setContentsMargins(0, 0, 0, 0)
+        rev_grid.setHorizontalSpacing(16)
+        rev_grid.setColumnStretch(0, 1)
+        rev_grid.setColumnStretch(1, 1)
         self.min_objects_spin = QSpinBox()
         self.min_objects_spin.setObjectName("FormSpin")
         self.min_objects_spin.setRange(1, 500)
-        self.min_objects_spin.setSuffix("  objects")
+        self.min_objects_spin.setSuffix(" objects")
         self.min_conf_spin = QSpinBox()
         self.min_conf_spin.setObjectName("FormSpin")
         self.min_conf_spin.setRange(0, 100)
-        self.min_conf_spin.setSuffix("  %")
-        review_form.addRow(self._label("Minimum Objects"), self.min_objects_spin)
-        review_form.addRow(self._label("Minimum Mean Confidence"), self.min_conf_spin)
-        review.body.addLayout(review_form)
-        review.body.addWidget(make_hint(
-            "Below either threshold the box is sent to the reviewer as Needs Review "
-            "instead of Pass, and deep analysis is suggested."
-        ))
+        self.min_conf_spin.setSuffix(" %")
+        rev_grid.addWidget(self._field_cell("Minimum Objects", self.min_objects_spin), 0, 0)
+        rev_grid.addWidget(self._field_cell("Minimum Mean Confidence", self.min_conf_spin), 0, 1)
+        review.body.addLayout(rev_grid)
         layout.addWidget(review)
 
         # Defect criteria
-        criteria = SectionCard("Defect Criteria")
+        criteria = SectionCard(
+            "Defect Criteria",
+            info_tooltip=(
+                "Max Ratio: box is proposed as Fail when that defect's share of detected objects exceeds the limit.\n"
+                "Critical: any occurrence proposes Fail immediately (Max Ratio is ignored)."
+            ),
+        )
         self.criteria_table = QTableWidget(0, 3)
         self.criteria_table.setObjectName("DataTable")
         self.criteria_table.setHorizontalHeaderLabels(["Defect Class", "Max Ratio", "Critical"])
         self.criteria_table.verticalHeader().setVisible(False)
-        self.criteria_table.verticalHeader().setDefaultSectionSize(48)
+        self.criteria_table.verticalHeader().setDefaultSectionSize(44)
         self.criteria_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.criteria_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.criteria_table.setShowGrid(False)
-        self.criteria_table.setMinimumHeight(190)
+        self.criteria_table.setMinimumHeight(148)
         header = self.criteria_table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         criteria.body.addWidget(self.criteria_table)
         crit_buttons = QHBoxLayout()
-        self.btn_add_criterion = QPushButton("+  Add Criterion")
+        self.btn_add_criterion = QPushButton("+ Add Criterion")
         self.btn_add_criterion.setObjectName("SecondaryButton")
         self.btn_remove_criterion = QPushButton("Remove Selected")
         self.btn_remove_criterion.setObjectName("SecondaryButton")
         for btn in (self.btn_add_criterion, self.btn_remove_criterion):
-            btn.setFixedHeight(38)
+            btn.setFixedHeight(36)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             crit_buttons.addWidget(btn)
         crit_buttons.addStretch()
@@ -254,11 +356,6 @@ class CatalogPage(QWidget):
         self.conflict_label.setWordWrap(True)
         self.conflict_label.setVisible(False)
         criteria.body.addWidget(self.conflict_label)
-        criteria.body.addWidget(make_hint(
-            "Max ratio: the box is proposed as Fail when that defect's share of detected "
-            "objects exceeds the limit. Critical: any occurrence proposes Fail immediately "
-            "(max ratio is ignored)."
-        ))
         layout.addWidget(criteria)
 
         # Preview
@@ -285,15 +382,30 @@ class CatalogPage(QWidget):
         self.btn_save = QPushButton("Save Changes")
         self.btn_save.setObjectName("PrimaryButton")
         for btn in (self.btn_revert, self.btn_save):
-            btn.setFixedHeight(44)
+            btn.setFixedHeight(40)
             btn.setMinimumWidth(115)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             actions.addWidget(btn)
         layout.addLayout(actions)
         layout.addStretch()
 
-        scroll.setWidget(content)
+        outer_layout.addWidget(content, 1)
+        outer_layout.addStretch(0)
+        scroll.setWidget(outer_content)
         return scroll
+
+    @staticmethod
+    def _field_cell(label_text: str, field_widget: QWidget) -> QWidget:
+        cell = QWidget()
+        cell.setMinimumWidth(0)
+        lay = QVBoxLayout(cell)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        lbl = QLabel(label_text)
+        lbl.setObjectName("InlineFormLabel")
+        lay.addWidget(lbl)
+        lay.addWidget(field_widget)
+        return cell
 
     @staticmethod
     def _line(placeholder: str) -> QLineEdit:
@@ -400,37 +512,59 @@ class CatalogPage(QWidget):
     def _fill_table(self, select_code: Optional[str] = None) -> None:
         products = self._visible_products()
         self.count_label.setText(f"{len(products)} PRODUCTS")
+        self._product_cells.clear()
         self.product_table.blockSignals(True)
         self.product_table.set_rows([
-            [p.code, p.name, p.category, p.model_file, str(len(p.criteria))] for p in products
+            ["", p.category, str(len(p.criteria))] for p in products
         ], products)
+        for row_idx, p in enumerate(products):
+            it0 = self.product_table.item(row_idx, 0)
+            if it0 is not None:
+                it0.setToolTip(f"{p.name} ({p.code}) — {p.model_file}")
+            it2 = self.product_table.item(row_idx, 2)
+            if it2 is not None:
+                it2.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                f = QFont("Inter", 10, QFont.Weight.Bold)
+                it2.setFont(f)
+            cell = _ProductCellWidget(p, selected=False, parent=self.product_table)
+            self.product_table.setCellWidget(row_idx, 0, cell)
+            self._product_cells.append(cell)
         self.product_table.blockSignals(False)
 
         codes = [p.code for p in products]
         if select_code in codes:
             self._select_row(codes.index(select_code))
         elif self._original is None and self._baseline is not None:
+            self._sync_product_cell_selection()
             return                                  # Keep a "new product" form open
         elif products:
             self._select_row(0)
         else:
             self._load_product(None)
 
+    def _sync_product_cell_selection(self) -> None:
+        cur = self.product_table.currentRow()
+        for idx, cell in enumerate(self._product_cells):
+            cell.set_selected(idx == cur)
+
     def _select_row(self, row: int) -> None:
         self.product_table.blockSignals(True)
         self.product_table.selectRow(row)
         self.product_table.blockSignals(False)
+        self._sync_product_cell_selection()
         product: Optional[Product] = self.product_table.payload_at(row)
         if product is not None and (self._original is None or product.code != self._original.code
                                     or self._baseline is None):
             self._load_product(product)
 
     def _on_selection_changed(self) -> None:
+        self._sync_product_cell_selection()
         product: Optional[Product] = self.product_table.selected_payload()
         if product is None or (self._original is not None and product.code == self._original.code):
             return
         if not self._confirm_discard():
             self._reselect_current()
+            self._sync_product_cell_selection()
             return
         self._load_product(product)
 
@@ -470,7 +604,13 @@ class CatalogPage(QWidget):
             model_file="", detect_classes=["fresh"], criteria=[],
         )
 
-        self.editor_title.setText("New Product" if is_new else f"{draft.name}  ·  {draft.code}")
+        self.editor_title.setTextFormat(Qt.TextFormat.RichText)
+        if is_new:
+            self.editor_title.setText("New Product")
+        else:
+            self.editor_title.setText(
+                f"{draft.name} <span style='color:#64748B; font-weight:600; font-size:20px;'>· {draft.code}</span>"
+            )
         self.code_field.setText(draft.code)
         self.code_field.setReadOnly(not is_new)
         self.code_field.setObjectName("FormField" if is_new else "ReadOnlyField")
@@ -492,9 +632,10 @@ class CatalogPage(QWidget):
         orders = [] if is_new else self._repo.orders_for_product(draft.code)
         self.usage_label.setVisible(bool(orders))
         if orders:
-            self.usage_label.setText(
-                f"▲  Used by {len(orders)} order(s): {', '.join(o.order_code for o in orders)}. "
-                "Saved changes apply to every inspection started afterwards."
+            codes_str = ", ".join(o.order_code for o in orders)
+            self.usage_label.setText(f"Used by {len(orders)} orders ({codes_str})")
+            self.usage_label.setToolTip(
+                f"Used by {len(orders)} order(s): {codes_str}. Saved changes apply to inspections started afterwards."
             )
         self.btn_delete.setEnabled(not is_new)
         self.error_label.setVisible(False)

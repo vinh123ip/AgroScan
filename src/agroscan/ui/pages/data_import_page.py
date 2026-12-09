@@ -11,10 +11,14 @@ from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QFileDialog,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QMessageBox,
     QPushButton,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -135,34 +139,49 @@ class DataImportPage(ScrollPage):
         self.body.addWidget(
             PageHeader(
                 "Data Import",
-                "Download CSV/Excel templates, preview row-level validation, and import purchase orders into the database.",
+                "",
                 is_mock=isinstance(self._repo, MockRepository),
             )
         )
 
-        # 1. Template & File Selection
-        action_card = SectionCard("1. Template & File Selection")
-        action_card.body.addWidget(
-            make_hint(
-                "Required columns: order_code, product_code, supplier, lot_size (boxes in the lot), "
-                "expected_quantity. Optional: batch (default LOT-01), goods_category (checked against "
-                "the product). One row per batch; rows with the same order_code form one order. "
-                "Any invalid row rejects the whole file. Supports .csv (UTF-8) and .xlsx."
-            )
+        # 1. Template & File Selection (with subtle ⓘ format rules popover, no clutter paragraph)
+        format_rules = (
+            "Required columns: order_code, product_code, supplier, lot_size (boxes in lot), expected_quantity.\n"
+            "Optional columns: batch (defaults to LOT-01), goods_category (validated against product).\n"
+            "One row per batch; rows sharing an order_code form one multi-lot order. "
+            "Any invalid row blocks commit atomically. Supports UTF-8 .csv and .xlsx."
         )
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(10)
+        action_card = SectionCard("1. Template & File Selection", info_tooltip=format_rules)
 
-        self.btn_template_csv = QPushButton("⬇  CSV Template")
+        self._btn_grid = QGridLayout()
+        self._btn_grid.setContentsMargins(0, 0, 0, 0)
+        self._btn_grid.setHorizontalSpacing(10)
+        self._btn_grid.setVerticalSpacing(8)
+        self._btns_stacked: Optional[bool] = None
+
+        self._left_btns_holder = QWidget()
+        self._left_btns_holder.setMinimumWidth(0)
+        l_row = QHBoxLayout(self._left_btns_holder)
+        l_row.setContentsMargins(0, 0, 0, 0)
+        l_row.setSpacing(8)
+
+        self._right_btns_holder = QWidget()
+        self._right_btns_holder.setMinimumWidth(0)
+        r_row = QHBoxLayout(self._right_btns_holder)
+        r_row.setContentsMargins(0, 0, 0, 0)
+        r_row.setSpacing(8)
+        r_row.addStretch(1)
+
+        self.btn_template_csv = QPushButton("↓  CSV Template")
         self.btn_template_csv.setObjectName("SecondaryButton")
-        self.btn_template_xlsx = QPushButton("⬇  Excel Template")
+        self.btn_template_xlsx = QPushButton("↓  Excel Template")
         self.btn_template_xlsx.setObjectName("SecondaryButton")
-        self.btn_load_file = QPushButton("📂  Load CSV / Excel…")
-        self.btn_load_file.setObjectName("SecondaryButton")
-        self.btn_clear = QPushButton("✕  Clear")
+        self.btn_load_file = QPushButton("Browse CSV / Excel")
+        self.btn_load_file.setObjectName("PrimaryButton")
+        self.btn_clear = QPushButton("× Clear")
         self.btn_clear.setObjectName("SecondaryButton")
         self.btn_clear.setEnabled(False)
-        self.btn_commit = QPushButton("✔  Import File to DB")
+        self.btn_commit = QPushButton("✓ Import File to DB")
         self.btn_commit.setObjectName("PrimaryButton")
         self.btn_commit.setEnabled(False)
 
@@ -173,93 +192,126 @@ class DataImportPage(ScrollPage):
             self.btn_clear,
             self.btn_commit,
         ):
-            btn.setFixedHeight(40)
+            btn.setFixedHeight(38)
+            btn.setMinimumWidth(0)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
-        btn_row.addWidget(self.btn_template_csv)
-        btn_row.addWidget(self.btn_template_xlsx)
-        btn_row.addWidget(self.btn_load_file)
-        btn_row.addStretch()
-        action_card.body.addLayout(btn_row)
+        l_row.addWidget(self.btn_template_csv)
+        l_row.addWidget(self.btn_template_xlsx)
+        l_row.addWidget(self.btn_load_file)
+        l_row.addStretch(1)
+        r_row.addWidget(self.btn_clear)
+        r_row.addWidget(self.btn_commit)
 
-        self.selected_file_label = QLabel("Selected file: None")
+        self._btn_grid.addWidget(self._left_btns_holder, 0, 0)
+        self._btn_grid.addWidget(self._right_btns_holder, 0, 1)
+        self._btn_grid.setColumnStretch(0, 1)
+        self._btn_grid.setColumnStretch(1, 0)
+        action_card.body.addLayout(self._btn_grid)
+
+        div = QFrame()
+        div.setObjectName("FormDivider")
+        div.setFrameShape(QFrame.Shape.HLine)
+        action_card.body.addWidget(div)
+
+        self.selected_file_label = QLabel("")
         self.selected_file_label.setObjectName("HintLabel")
-        self.selected_file_label.setWordWrap(True)
-        self.selected_file_label.setMinimumWidth(0)
-        action_card.body.addWidget(self.selected_file_label)
+        self.selected_file_label.setVisible(False)
 
         status_row = QHBoxLayout()
         status_row.setSpacing(10)
         self.status_badge = StatusBadge()
         self.status_badge.set_tone("neutral", "Ready")
-        self.status_label = QLabel("No file loaded yet.")
+        self.status_label = QLabel("No file selected")
         self.status_label.setObjectName("HintLabel")
         self.status_label.setWordWrap(True)
         self.status_label.setMinimumWidth(0)
-        status_row.addWidget(self.status_badge, alignment=Qt.AlignmentFlag.AlignTop)
-        status_row.addWidget(self.status_label, stretch=1)
-        status_row.addWidget(self.btn_clear, alignment=Qt.AlignmentFlag.AlignTop)
-        status_row.addWidget(self.btn_commit, alignment=Qt.AlignmentFlag.AlignTop)
+        status_row.addWidget(self.status_badge, alignment=Qt.AlignmentFlag.AlignVCenter)
+        status_row.addWidget(self.status_label, stretch=1, alignment=Qt.AlignmentFlag.AlignVCenter)
         action_card.body.addLayout(status_row)
         self.body.addWidget(action_card)
 
-        # 2. Staged Import Preview & Row Validation
-        preview_card = SectionCard("2. Staged Import Preview & Row Validation")
-        self.preview_summary_label = QLabel("Select a .csv or .xlsx file to preview rows and validation results.")
+        # 2. Staged Preview & Row Validation
+        self.preview_summary_label = QLabel("")
         self.preview_summary_label.setObjectName("HintLabel")
-        self.preview_summary_label.setWordWrap(True)
-        preview_card.body.addWidget(self.preview_summary_label)
+        preview_card = SectionCard("2. Staged Preview & Row Validation", header_right=self.preview_summary_label)
 
         self.preview_table = DataTable(
             [
                 "Row",
                 "Order Code",
                 "Batch",
-                "Product Code",
-                "Goods Category",
+                "Product",
+                "Category",
                 "Supplier",
                 "Lot Size",
                 "Expected Qty",
-                "Validation Status",
+                "Status",
             ]
         )
-        self.preview_table.setMinimumHeight(210)
+        self.preview_table.setAlternatingRowColors(False)
+        p_hdr = self.preview_table.horizontalHeader()
+        p_hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        p_hdr.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        p_hdr.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
+        self.preview_table.setFixedHeight(38)
         preview_card.body.addWidget(self.preview_table)
+
+        self.empty_preview_label = QLabel("No rows staged")
+        self.empty_preview_label.setObjectName("HintLabel")
+        self.empty_preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_preview_label.setFixedHeight(88)
+        preview_card.body.addWidget(self.empty_preview_label)
         self.body.addWidget(preview_card)
 
-        # 3. Existing Orders in Database (Database Preview Connection)
-        orders_card = SectionCard("3. Existing Orders in Database")
+        # 3. Existing Orders in Database (compact summary header + expandable table)
+        orders_card = SectionCard()
         orders_bar = QHBoxLayout()
+        orders_bar.setContentsMargins(0, 0, 0, 0)
         orders_bar.setSpacing(12)
+        orders_title = QLabel("3. EXISTING ORDERS")
+        orders_title.setObjectName("FormSectionTitle")
         self.orders_status_badge = StatusBadge()
-        self.orders_status_badge.set_tone("info", "Loading")
-        self.orders_status_label = QLabel("Loading orders from database…")
+        self.orders_status_badge.setVisible(False)
+        self.orders_status_label = QLabel("Loading orders…")
         self.orders_status_label.setObjectName("HintLabel")
         self.orders_status_label.setWordWrap(True)
-        self.btn_refresh = QPushButton("↻  Refresh")
+        self.btn_toggle_orders = QPushButton("Show table ⌄")
+        self.btn_toggle_orders.setObjectName("LinkButton")
+        self.btn_toggle_orders.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_refresh = QPushButton("Refresh")
         self.btn_refresh.setObjectName("SecondaryButton")
-        self.btn_refresh.setFixedHeight(36)
+        self.btn_refresh.setFixedHeight(34)
         self.btn_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
-        orders_bar.addWidget(self.orders_status_badge)
+        orders_bar.addWidget(orders_title)
         orders_bar.addWidget(self.orders_status_label, stretch=1)
+        orders_bar.addWidget(self.btn_toggle_orders)
         orders_bar.addWidget(self.btn_refresh)
         orders_card.body.addLayout(orders_bar)
+
+        self.orders_body_container = QWidget()
+        ob_lay = QVBoxLayout(self.orders_body_container)
+        ob_lay.setContentsMargins(0, 6, 0, 0)
+        ob_lay.setSpacing(10)
 
         self.orders_table = DataTable(
             ["Order Code", "Lot", "Product", "Supplier", "Total Boxes",
              "Sample Boxes", "Expected Qty", "Lot Decision", "Created At"]
         )
-        self.orders_table.setMinimumHeight(240)
-        orders_card.body.addWidget(self.orders_table)
+        self.orders_table.setMinimumHeight(210)
+        ob_lay.addWidget(self.orders_table)
 
         self.order_detail_label = QLabel("Select an order row above to view its full details and batches.")
         self.order_detail_label.setObjectName("HintLabel")
         self.order_detail_label.setWordWrap(True)
-        orders_card.body.addWidget(self.order_detail_label)
+        ob_lay.addWidget(self.order_detail_label)
 
         self.order_detail_grid = KeyValueGrid(columns=3)
         self.order_detail_grid.setVisible(False)
-        orders_card.body.addWidget(self.order_detail_grid)
+        ob_lay.addWidget(self.order_detail_grid)
+
+        self.orders_body_container.setVisible(False)
+        orders_card.body.addWidget(self.orders_body_container)
 
         self.body.addWidget(orders_card)
         self.body.addStretch()
@@ -270,7 +322,13 @@ class DataImportPage(ScrollPage):
         self.btn_clear.clicked.connect(self.clear_selection)
         self.btn_commit.clicked.connect(self._on_commit_clicked)
         self.btn_refresh.clicked.connect(self._on_refresh_clicked)
+        self.btn_toggle_orders.clicked.connect(self._toggle_orders_table)
         self.orders_table.itemSelectionChanged.connect(self._on_order_selected)
+
+    def _toggle_orders_table(self) -> None:
+        show = not self.orders_body_container.isVisible()
+        self.orders_body_container.setVisible(show)
+        self.btn_toggle_orders.setText("Hide table ⌃" if show else "Show table ⌄")
 
     def _set_operation_status(self, tone: str, badge_text: str, message: str) -> None:
         self.status_badge.set_tone(tone, badge_text)
@@ -296,11 +354,13 @@ class DataImportPage(ScrollPage):
         self._staged_rows = []
         self._last_issues = []
         self.selected_file_label.setText("Selected file: None")
-        self.preview_summary_label.setText("Select a .csv or .xlsx file to preview rows and validation results.")
+        self.preview_summary_label.setText("")
         self.preview_table.set_rows([])
+        self.preview_table.setFixedHeight(38)
+        self.empty_preview_label.setVisible(True)
         self.btn_clear.setEnabled(False)
         self.btn_commit.setEnabled(False)
-        self._set_operation_status("neutral", "Ready", "Selection cleared. Choose a CSV or Excel file to begin.")
+        self._set_operation_status("neutral", "Ready", "No file selected")
 
     def _validate(self, rows: list[ParsedRow]) -> list[ImportIssue]:
         if isinstance(self._repo, PostgresRepository):
@@ -345,6 +405,11 @@ class DataImportPage(ScrollPage):
             ])
 
         self.preview_table.set_rows(preview_rows, rows)
+        if preview_rows:
+            self.preview_table.fit_height_to_rows(min_height=120, max_height=280)
+        else:
+            self.preview_table.setFixedHeight(38)
+        self.empty_preview_label.setVisible(len(preview_rows) == 0)
         status_col = self.preview_table.columnCount() - 1
         for r, row in enumerate(rows):
             item = self.preview_table.item(r, status_col)
@@ -401,6 +466,8 @@ class DataImportPage(ScrollPage):
         self._last_issues = [ImportIssue(None, None, "", reason)]
         self.selected_file_label.setText(f"Selected file: {filename}")
         self.preview_table.set_rows([])
+        self.preview_table.setFixedHeight(38)
+        self.empty_preview_label.setVisible(True)
         self.preview_summary_label.setText(f"✖ File error: {reason}")
         self.btn_clear.setEnabled(True)
         self.btn_commit.setEnabled(False)
@@ -427,6 +494,8 @@ class DataImportPage(ScrollPage):
         self._last_issues = [e for e in errors if isinstance(e, ImportIssue)]
         if not errors:
             self.preview_table.set_rows([])
+            self.preview_table.setFixedHeight(38)
+            self.empty_preview_label.setVisible(True)
             self.preview_summary_label.setText(f"✔ Imported {imported} lot row(s) from {self._source_file}.")
         self.btn_commit.setEnabled(False)
         self.btn_clear.setEnabled(bool(self._selected_path))
@@ -508,9 +577,9 @@ class DataImportPage(ScrollPage):
         tone = "info" if isinstance(self._repo, MockRepository) else "good"
         badge = "Demo" if isinstance(self._repo, MockRepository) else "Connected"
         self.orders_status_badge.set_tone(tone, badge)
-        self.orders_status_label.setText(
-            f"Showing {len(orders)} lot(s) across {distinct_orders} order(s) from database."
-        )
+        lot_word = "lot" if len(orders) == 1 else "lots"
+        ord_word = "order" if distinct_orders == 1 else "orders"
+        self.orders_status_label.setText(f"{len(orders)} {lot_word} across {distinct_orders} {ord_word}")
         self.order_detail_label.setText("Select an order row above to view its full details and batches.")
 
     def _apply_orders_error(self, message: str) -> None:
@@ -661,10 +730,36 @@ class DataImportPage(ScrollPage):
             lambda: self._parse_and_validate(path),
         )
 
+    def _sync_action_buttons_layout(self) -> None:
+        vw = self.scroll.viewport().width()
+        win = self.window()
+        win_w = win.width() if (win is not None and win is not self and win.width() > 0) else (vw + 248)
+        stacked = (0 < vw < 820) or (0 < win_w < 1100)
+        if stacked == self._btns_stacked:
+            return
+        self._btns_stacked = stacked
+        self._btn_grid.removeWidget(self._left_btns_holder)
+        self._btn_grid.removeWidget(self._right_btns_holder)
+        if stacked:
+            self._btn_grid.addWidget(self._left_btns_holder, 0, 0)
+            self._btn_grid.addWidget(self._right_btns_holder, 1, 0)
+            self._btn_grid.setColumnStretch(0, 1)
+            self._btn_grid.setColumnStretch(1, 0)
+        else:
+            self._btn_grid.addWidget(self._left_btns_holder, 0, 0)
+            self._btn_grid.addWidget(self._right_btns_holder, 0, 1)
+            self._btn_grid.setColumnStretch(0, 1)
+            self._btn_grid.setColumnStretch(1, 0)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._sync_action_buttons_layout()
+
     def showEvent(self, event) -> None:  # noqa: N802
         if not self._busy:
             self.refresh()
         super().showEvent(event)
+        self._sync_action_buttons_layout()
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._closed = True

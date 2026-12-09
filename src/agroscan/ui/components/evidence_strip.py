@@ -48,7 +48,7 @@ class EvidenceStrip(QWidget):
     cancel_requested = Signal()       # Discard staged images
 
     _THUMB_W, _THUMB_H = 168, 112
-    _COMPACT_THUMB_W, _COMPACT_THUMB_H = 184, 128
+    _COMPACT_THUMB_W, _COMPACT_THUMB_H = 136, 100
     _COMPACT_VISIBLE = 3
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
@@ -135,12 +135,14 @@ class EvidenceStrip(QWidget):
         self.btn_cancel.setText(tr("common.cancel"))
 
     def set_compact(self, compact: bool) -> None:
-        """Compact review layout: larger thumbs, first few shown, rest behind a "+N more" tile."""
+        """Compact review layout: crisp thumbs without inner horizontal scrollbar or duplicate Details btn."""
         self._compact = compact
         if compact:
             self._THUMB_W, self._THUMB_H = self._COMPACT_THUMB_W, self._COMPACT_THUMB_H
-            self._scroll.setMinimumHeight(self._THUMB_H + 16)
-            self._scroll.setMaximumHeight(self._THUMB_H + 22)
+            self._scroll.setMinimumHeight(self._THUMB_H + 10)
+            self._scroll.setMaximumHeight(self._THUMB_H + 16)
+            self.setMinimumWidth(self._THUMB_W + 8)
+            self.btn_details.setVisible(False)
 
     def set_details_items_provider(self, provider) -> None:
         """Callable returning ALL evidence (every side) for the Details popup."""
@@ -312,7 +314,7 @@ class EvidenceStrip(QWidget):
         self._render_thumb_visual(index)
         thumb.clicked.connect(lambda i=index: self.open_viewer(i))
         self._layout.insertWidget(self._layout.count() - 1, thumb)
-        self.btn_details.setVisible(True)
+        self.btn_details.setVisible(not self._compact)
 
     def refresh_badges(self) -> None:
         """Re-render batch/count/zone overlays on existing thumbnails after flag changes."""

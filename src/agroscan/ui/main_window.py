@@ -1,10 +1,11 @@
 
 from datetime import datetime
 import os
+from pathlib import Path
 from typing import Callable, Optional
 
 from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractScrollArea,
     QDialog,
@@ -31,8 +32,9 @@ from agroscan.models.inspection_models import (
     Order,
 )
 from agroscan.models.user_models import AuthSession, User
-from agroscan.services.i18n import language_manager, set_language, tr
+from agroscan.services.i18n import get_language, language_manager, set_language, tr
 from agroscan.services.app_settings import AppSettings
+from agroscan.ui.theme import theme_manager
 from agroscan.services.evidence_service import configure_evidence_storage
 from agroscan.services.mock_auth import MockAuthService
 from agroscan.services.mock_repository import MockRepository
@@ -104,6 +106,319 @@ def _account_initials(user: User) -> str:
     if len(letters) >= 2:
         return (letters[0] + letters[1]).upper()
     return raw[:2].upper()
+
+
+def _make_help_icon(color_hex: str = "#334155") -> QIcon:
+    pixmap = QPixmap(48, 48)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    pixmap.setDevicePixelRatio(2.0)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(
+        QColor(color_hex),
+        1.8,
+        Qt.PenStyle.SolidLine,
+        Qt.PenCapStyle.RoundCap,
+        Qt.PenJoinStyle.RoundJoin,
+    )
+    painter.setPen(pen)
+    painter.drawEllipse(QRectF(3.0, 3.0, 18.0, 18.0))
+    q_font = QFont("Inter")
+    q_font.setPixelSize(13)
+    q_font.setWeight(QFont.Weight.Bold)
+    painter.setFont(q_font)
+    painter.drawText(QRectF(3.0, 3.0, 18.0, 18.0), Qt.AlignmentFlag.AlignCenter, "?")
+    painter.end()
+    return QIcon(pixmap)
+
+
+_PAGE_HELP_CONTENT: dict[PageKey, dict[str, tuple[list[str], list[tuple[str, str]]]]] = {
+    PageKey.DASHBOARD: {
+        "en": (
+            [
+                "Overview of today's inspected boxes, review status breakdown, 7-day outcome trends, and sampling progress.",
+                "Scroll down to view full Order Progress & Recent Activity tables.",
+            ],
+            [],
+        ),
+        "vi": (
+            [
+                "Tổng quan số hộp kiểm định hôm nay, phân bổ trạng thái duyệt, xu hướng 7 ngày và tiến độ lấy mẫu.",
+                "Cuộn xuống để xem đầy đủ bảng Tiến độ đơn hàng và Hoạt động gần đây.",
+            ],
+            [],
+        ),
+    },
+    PageKey.BOX_INTAKE: {
+        "en": (
+            [
+                "Type an order prefix (e.g. DH1) for instant autocomplete, or click QR Scan to scan a crate QR label.",
+                "Scanning a crate QR highlights its row without jumping immediately — click Start/Resume Inspection when ready.",
+            ],
+            [
+                ("Enter", "Search order or confirm selected autocomplete row"),
+                ("↑ / ↓", "Navigate matching order suggestions"),
+            ],
+        ),
+        "vi": (
+            [
+                "Nhập đầu mã đơn (VD: DH1) để gợi ý nhanh hoặc bấm Quét QR để quét nhãn trên thùng hàng.",
+                "Quét QR sẽ chọn sẵn dòng thùng để kiểm tra thông tin — bấm Bắt đầu / Tiếp tục kiểm định khi sẵn sàng.",
+            ],
+            [
+                ("Enter", "Tìm đơn hàng hoặc chọn dòng gợi ý"),
+                ("↑ / ↓", "Di chuyển danh sách gợi ý đơn hàng"),
+            ],
+        ),
+    },
+    PageKey.LIVE_INSPECTION: {
+        "en": (
+            [
+                "Select Physical Camera, Simulation Feed, or Import an image onto the inspection viewport.",
+                "Tag required box views (Top, Left, Right, Bottom) and use Sub-Batches when inspecting multi-layer crates.",
+                "Scan the next box QR directly in 'Next Box' to submit the current box and open the next one continuously.",
+            ],
+            [
+                ("F5", "Capture Evidence image for active side & batch"),
+                ("Enter", "Submit Next Box QR scan (when Next Box input is focused)"),
+            ],
+        ),
+        "vi": (
+            [
+                "Chọn Camera vật lý, Luồng mô phỏng (Simulation) hoặc Nhập ảnh tĩnh lên khung kiểm định.",
+                "Gắn nhãn các góc chụp (Trên, Trái, Phải, Đáy) và dùng Batch phụ khi kiểm tra thùng nhiều lớp.",
+                "Quét mã QR thùng kế tiếp tại ô 'Next Box' để nộp nhanh thùng hiện tại và mở liên tục thùng mới.",
+            ],
+            [
+                ("F5", "Chụp ảnh bằng chứng cho góc & batch đang chọn"),
+                ("Enter", "Xác nhận mã QR thùng tiếp theo"),
+            ],
+        ),
+    },
+    PageKey.ASSESSMENT_RESULT: {
+        "en": (
+            [
+                "Review the rule-engine AI recommendation and per-class defect ratios before sending to the review queue.",
+                "Click 'More details' in Session Summary to inspect lot manifest & secondary metadata.",
+            ],
+            [("Enter", "Scan next box QR to auto-submit current box")],
+        ),
+        "vi": (
+            [
+                "Kiểm tra đề xuất của AI và tỷ lệ lỗi từng phân lớp trước khi gửi sang hàng đợi phê duyệt.",
+                "Bấm 'Chi tiết khác' trong Thông tin phiên để xem thêm thông tin lô & siêu dữ liệu phụ.",
+            ],
+            [("Enter", "Quét QR thùng kế tiếp để tự động gửi duyệt thùng hiện tại")],
+        ),
+    },
+    PageKey.REVIEW_QUEUE: {
+        "en": (
+            [
+                "Pending sessions are ordered oldest-first so priority crates are reviewed without delay.",
+                "A written reason is mandatory when overriding the AI recommendation or requesting Re-inspect.",
+                "Use 'Open lot signing →' at the bottom-left to finalize and digitally sign a completed lot (RSA-PSS/SHA-256).",
+            ],
+            [
+                ("Ctrl+1", "Approve box (Pass)"),
+                ("Ctrl+2", "Reject box (Fail)"),
+                ("Ctrl+3", "Send box back for Re-inspection"),
+            ],
+        ),
+        "vi": (
+            [
+                "Các phiên chờ duyệt được xếp cũ nhất lên trước để xử lý đúng thứ tự ưu tiên.",
+                "Bắt buộc nhập lý do khi quyết định khác đề xuất AI hoặc yêu cầu Kiểm tra lại.",
+                "Dùng nút 'Mở ký lô →' góc dưới trái để chốt lô và ký số RSA-PSS/SHA-256.",
+            ],
+            [
+                ("Ctrl+1", "Phê duyệt Đạt chuẩn (Pass)"),
+                ("Ctrl+2", "Từ chối Không đạt (Fail)"),
+                ("Ctrl+3", "Yêu cầu Kiểm tra lại (Re-inspect)"),
+            ],
+        ),
+    },
+    PageKey.INSPECTION_HISTORY: {
+        "en": (
+            [
+                "Filter sessions by Box Code, Session ID, Product, Status, Outcome, Version mode, or Date range.",
+                "Select any session row to inspect its version comparison, evidence thumbnails, audit trail, and attributed notes.",
+            ],
+            [],
+        ),
+        "vi": (
+            [
+                "Lọc hồ sơ theo Mã hộp, Mã phiên, Sản phẩm, Trạng thái, Kết quả, Chế độ phiên bản hoặc Khoảng ngày.",
+                "Chọn một dòng phiên để xem lịch sử phiên bản, ảnh bằng chứng, nhật ký kiểm toán và ghi chú định danh.",
+            ],
+            [],
+        ),
+    },
+    PageKey.REPORTS: {
+        "en": (
+            [
+                "Switch between 'Outcomes' (box pass/fail share) and 'Unit Defects' (root-cause defect classes) on the distribution chart.",
+                "Export filtered summary reports to Excel (.xlsx) or PDF, or export a verified Signed-Lot PDF (EN) certificate.",
+            ],
+            [],
+        ),
+        "vi": (
+            [
+                "Chuyển đổi giữa 'Kết quả duyệt' (tỷ lệ thùng đạt/rớt) và 'Phân lớp quả' (nguyên nhân lỗi) ngay trên biểu đồ tròn.",
+                "Xuất báo cáo tổng hợp ra Excel (.xlsx) / PDF, hoặc xuất chứng từ PDF Lô đã ký (EN).",
+            ],
+            [],
+        ),
+    },
+    PageKey.DATA_IMPORT: {
+        "en": (
+            [
+                "Download the CSV or Excel template for pre-formatted columns, then click 'Browse CSV / Excel' to validate rows.",
+                "Click the ⓘ icon next to Step 1 for required column rules. Any invalid row blocks commit to keep data consistent.",
+            ],
+            [],
+        ),
+        "vi": (
+            [
+                "Tải file mẫu CSV hoặc Excel có sẵn cột chuẩn, sau đó bấm chọn tệp để kiểm tra hợp lệ từng dòng.",
+                "Bấm biểu tượng ⓘ cạnh Bước 1 để xem quy tắc cột. Mọi dòng lỗi sẽ chặn lưu nhằm bảo toàn dữ liệu.",
+            ],
+            [],
+        ),
+    },
+    PageKey.CATALOG: {
+        "en": (
+            [
+                "Configure each product's dedicated YOLO ONNX model, detection classes, Needs-Review thresholds, and defect limits.",
+                "Click ⓘ next to Detect Classes for class ordering rules (healthy class first, comma-separated).",
+            ],
+            [],
+        ),
+        "vi": (
+            [
+                "Cấu hình model YOLO ONNX, danh sách lớp nhận diện, ngưỡng Cần kiểm duyệt và giới hạn tỷ lệ lỗi cho từng sản phẩm.",
+                "Bấm biểu tượng ⓘ cạnh Detect Classes để xem quy tắc thứ tự lớp (lớp đạt chuẩn đứng đầu, cách nhau dấu phẩy).",
+            ],
+            [],
+        ),
+    },
+    PageKey.USERS: {
+        "en": (
+            [
+                "Create and manage Admin, Inspector, and Reviewer workstation accounts.",
+                "Disabling an account immediately revokes active tokens for that user.",
+            ],
+            [],
+        ),
+        "vi": (
+            [
+                "Tạo và phân quyền tài khoản Quản trị viên, Kiểm định viên và Người phê duyệt.",
+                "Vô hiệu hóa tài khoản sẽ thu hồi ngay phiên đăng nhập đang hoạt động của tài khoản đó.",
+            ],
+            [],
+        ),
+    },
+    PageKey.SETTINGS: {
+        "en": (
+            [
+                "Adjust Station Name, Camera Device, Language, and Interface Scale directly for daily workstation operation.",
+                "Expand 'Infrastructure & Server Connections (Advanced)' only when configuring PostgreSQL, Qwen-VL, or SMB Share.",
+            ],
+            [],
+        ),
+        "vi": (
+            [
+                "Chỉnh Tên trạm, Thiết bị Camera, Ngôn ngữ và Tỷ lệ giao diện trực tiếp cho vận hành hàng ngày.",
+                "Chỉ mở rộng mục 'Kết nối Hạ tầng & Máy chủ (Nâng cao)' khi cần cấu hình PostgreSQL, Qwen-VL hoặc SMB Share.",
+            ],
+            [],
+        ),
+    },
+}
+
+
+class _QuickHelpDialog(QDialog):
+    """Contextual Quick Help & Keyboard Shortcuts dialog opened via Topbar ? or F1."""
+
+    def __init__(self, page_key: Optional[PageKey], parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("QuickHelpDialog")
+        self.setWindowTitle(tr("help.dialog_title"))
+        self.setModal(True)
+        self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
+        self.setMinimumWidth(480)
+        self.setMaximumWidth(560)
+
+        lang = get_language()
+        key = page_key or PageKey.DASHBOARD
+        page_name = tr(f"nav.page.{key.value}")
+        entry = _PAGE_HELP_CONTENT.get(key, _PAGE_HELP_CONTENT[PageKey.DASHBOARD])
+        bullets, page_shortcuts = entry.get(lang, entry["en"])
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 20, 24, 20)
+        root.setSpacing(14)
+
+        head_row = QHBoxLayout()
+        title_lbl = QLabel(f"{tr('help.dialog_title')}  ·  {page_name}")
+        title_lbl.setObjectName("CompactTitle")
+        title_lbl.setWordWrap(True)
+        head_row.addWidget(title_lbl, 1)
+        root.addLayout(head_row)
+
+        guide_hdr = QLabel(tr("help.page_guide_title"))
+        guide_hdr.setObjectName("FormSectionTitle")
+        root.addWidget(guide_hdr)
+
+        for tip in bullets:
+            lbl = QLabel(f"•  {tip}")
+            lbl.setObjectName("InfoPopoverBody")
+            lbl.setWordWrap(True)
+            root.addWidget(lbl)
+
+        global_shortcuts = (
+            [
+                ("F1 / Shift+?", "Open contextual Quick Help"),
+            ]
+            if lang == "en"
+            else [
+                ("F1 / Shift+?", "Mở bảng Trợ giúp nhanh theo trang"),
+            ]
+        )
+        all_shortcuts = list(page_shortcuts) + global_shortcuts
+
+        div = QFrame()
+        div.setObjectName("FormDivider")
+        div.setFrameShape(QFrame.Shape.HLine)
+        root.addWidget(div)
+
+        sc_hdr = QLabel(tr("help.global_shortcuts_title"))
+        sc_hdr.setObjectName("FormSectionTitle")
+        root.addWidget(sc_hdr)
+
+        for sc_key, sc_desc in all_shortcuts:
+            row = QHBoxLayout()
+            row.setSpacing(12)
+            badge = QLabel(sc_key)
+            badge.setObjectName("ShortcutKeyBadge")
+            badge.setFixedWidth(132)
+            badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            desc = QLabel(sc_desc)
+            desc.setObjectName("InfoPopoverBody")
+            desc.setWordWrap(True)
+            row.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
+            row.addWidget(desc, 1, Qt.AlignmentFlag.AlignVCenter)
+            root.addLayout(row)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        btn_close = QPushButton(tr("common.close"))
+        btn_close.setObjectName("PrimaryButton")
+        btn_close.setFixedHeight(36)
+        btn_close.setMinimumWidth(96)
+        btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_close.clicked.connect(self.accept)
+        btn_row.addWidget(btn_close)
+        root.addLayout(btn_row)
 
 
 def _make_bell_icon(color_hex: str = "#334155") -> QIcon:
@@ -297,7 +612,7 @@ class BreadcrumbBar(QWidget):
         super().__init__(parent)
         self.setObjectName("BreadcrumbBar")
         self.setMinimumWidth(0)
-        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._plain_text = "AgroScan"
         self._full_width = 80
         self._seg_widgets: list[tuple[QWidget, Optional[QWidget]]] = []
@@ -323,8 +638,15 @@ class BreadcrumbBar(QWidget):
             return
         spacing = self._row.spacing()
 
+        def effective_w(w: QWidget) -> int:
+            hint_w = w.sizeHint().width()
+            max_w = w.maximumWidth()
+            if 0 < max_w < 16777215:
+                return min(hint_w, max_w)
+            return max(w.minimumWidth(), hint_w)
+
         def width_of(widgets: list[QWidget]) -> int:
-            return sum(w.sizeHint().width() for w in widgets) + spacing * max(0, len(widgets) - 1)
+            return sum(effective_w(w) for w in widgets) + spacing * max(0, len(widgets) - 1)
 
         for btn, sep in self._seg_widgets:
             btn.setVisible(True)
@@ -415,18 +737,26 @@ class BreadcrumbBar(QWidget):
         self._row.addWidget(ellipsis, 0, Qt.AlignmentFlag.AlignVCenter)
         self._ellipsis = ellipsis
 
+        bc_font = QFont("Inter")
+        bc_font.setPixelSize(13)
+        bc_font.setWeight(QFont.Weight.Bold)
+        bc_fm = QFontMetrics(bc_font)
+
         for idx, (label, target, tooltip) in enumerate(segments):
             sep: Optional[QLabel] = None
             if idx > 0:
                 sep = QLabel("/")
                 sep.setObjectName("BreadcrumbSeparator")
+                sep.setFixedWidth(bc_fm.horizontalAdvance("/") + 4)
+                sep.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 self._row.addWidget(sep, 0, Qt.AlignmentFlag.AlignVCenter)
 
             is_current = idx == last_idx
-            btn = QPushButton(label)
+            btn = QPushButton(label.replace("&", "&&"))
             btn.setObjectName("BreadcrumbItem")
             btn.setProperty("current", "true" if is_current else "false")
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.setFixedWidth(bc_fm.horizontalAdvance(label) + 8)
             btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             if target is not None:
                 btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -459,7 +789,8 @@ class BreadcrumbBar(QWidget):
         for w in all_w:
             w.ensurePolished()
         self._full_width = (
-            sum(w.sizeHint().width() for w in all_w) + self._row.spacing() * max(0, len(all_w) - 1) + 4
+            sum(min(w.maximumWidth(), w.sizeHint().width()) for w in all_w)
+            + self._row.spacing() * max(0, len(all_w) - 1) + 4
         )
         self.updateGeometry()
         self._fit()
@@ -538,7 +869,9 @@ class MainWindow(QMainWindow):
         self._auth = auth_service
         self._repo = repo
         self._settings = settings or AppSettings()
-        set_language(self._settings.load().language)
+        loaded_cfg = self._settings.load()
+        set_language(loaded_cfg.language)
+        theme_manager().set_theme(loaded_cfg.theme)
         configure_evidence_storage(self._settings)
         if auth_session is not None:
             self._auth_session = auth_session
@@ -553,8 +886,15 @@ class MainWindow(QMainWindow):
             )
 
         self.setWindowTitle(f"AgroScan — {user.display_name}")
-        self.resize(1440, 900)
         self.setMinimumSize(960, 640)
+        init_w, init_h = 1440, 900
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            if avail.width() >= 960 and avail.height() >= 640:
+                init_w = min(init_w, max(960, avail.width() - 24))
+                init_h = min(init_h, max(640, avail.height() - 24))
+        self.resize(init_w, init_h)
 
         self._location_name = os.environ.get("AGROSCAN_LOCATION", "").strip() or "Đà Nẵng"
         self._pages: dict[PageKey, QWidget] = {}
@@ -565,6 +905,7 @@ class MainWindow(QMainWindow):
         self._assessment_record: Optional[InspectionRecord] = None
         self._fade_target: Optional[QWidget] = None
         self._page_transition_anim: Optional[QPropertyAnimation] = None
+        self._sidebar_compact: bool = False
 
         self._notice_timer = QTimer(self)
         self._notice_timer.setSingleShot(True)
@@ -574,9 +915,14 @@ class MainWindow(QMainWindow):
         self._clock_timer.setInterval(1000)
 
         self._init_ui()
+        theme_manager().attach(self)
         self._connect_signals()
         language_manager().language_changed.connect(self._translate_header)
+        theme_manager().theme_changed.connect(self._sync_theme_icons)
+        self._setup_global_shortcuts()
         self._translate_header()
+        self._sync_theme_icons(theme_manager().theme)
+        self._sync_sidebar_density()
         self._update_location_time()
         self._clock_timer.start()
         self._session_timer.start()
@@ -642,21 +988,27 @@ class MainWindow(QMainWindow):
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
         sidebar.setFixedWidth(248)
+        self._sidebar_frame = sidebar
 
         layout = QVBoxLayout(sidebar)
-        layout.setContentsMargins(24, 32, 24, 24)
-        layout.setSpacing(12)
+        layout.setContentsMargins(24, 28, 24, 20)
+        layout.setSpacing(10)
+        self._sidebar_layout = layout
 
         brand = QLabel("AgroScan")
         brand.setObjectName("Brand")
         self.brand_subtitle = QLabel(tr("header.brand_subtitle"))
         self.brand_subtitle.setObjectName("BrandSubtitle")
+        self.brand_subtitle.setWordWrap(True)
         layout.addWidget(brand)
         layout.addWidget(self.brand_subtitle)
-        layout.addSpacing(20)
+        self._brand_spacer_widget = QWidget()
+        self._brand_spacer_widget.setFixedHeight(14)
+        layout.addWidget(self._brand_spacer_widget)
 
         self.navigation = QListWidget()
         self.navigation.setObjectName("Navigation")
+        self.navigation.setProperty("compact", "false")
         self.navigation.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.navigation.setCursor(Qt.CursorShape.PointingHandCursor)
         self.navigation.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
@@ -692,13 +1044,16 @@ class MainWindow(QMainWindow):
         self._nav_items.clear()
 
         section_font = QFont("Inter")
-        section_font.setPixelSize(15)
+        section_font.setPixelSize(14 if self._sidebar_compact else 15)
         section_font.setWeight(QFont.Weight.ExtraBold)
         section_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.8)
 
         item_font = QFont("Inter")
-        item_font.setPixelSize(14)
+        item_font.setPixelSize(13 if self._sidebar_compact else 14)
         item_font.setWeight(QFont.Weight.Medium)
+
+        first_hdr_h = 22 if self._sidebar_compact else 30
+        next_hdr_h = 28 if self._sidebar_compact else 40
 
         current_section: Optional[NavSection] = None
         for spec in sidebar_specs(self._user.role):
@@ -710,12 +1065,13 @@ class MainWindow(QMainWindow):
                 header.setFont(section_font)
                 header.setForeground(QColor("#FFFFFF"))
                 header.setTextAlignment(Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft)
-                header.setSizeHint(QSize(0, 32 if is_first_section else 42))
+                header.setSizeHint(QSize(0, first_hdr_h if is_first_section else next_hdr_h))
                 self.navigation.addItem(header)
             item = QListWidgetItem(tr(f"nav.page.{spec.key.value}"))
             item.setFont(item_font)
             item.setData(Qt.ItemDataRole.UserRole, spec.key)
             item.setTextAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+            item.setSizeHint(QSize(0, 33 if self._sidebar_compact else 42))
             self.navigation.addItem(item)
             self._nav_items[spec.key] = item
 
@@ -732,52 +1088,63 @@ class MainWindow(QMainWindow):
     def _build_header(self) -> QFrame:
         header = QFrame()
         header.setObjectName("Header")
-        header.setFixedHeight(72)
+        header.setFixedHeight(64)
 
         layout = QHBoxLayout(header)
         layout.setContentsMargins(24, 0, 24, 0)
-        layout.setSpacing(10)
+        layout.setSpacing(8)
+        self._header_layout = layout
 
         self.breadcrumb = BreadcrumbBar(header)
-        layout.addWidget(self.breadcrumb, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addStretch()
+        layout.addWidget(self.breadcrumb, 1, Qt.AlignmentFlag.AlignVCenter)
 
         self.notice_label = QLabel("")
         self.notice_label.setObjectName("HeaderNotice")
         self.notice_label.setVisible(False)
         layout.addWidget(self.notice_label, alignment=Qt.AlignmentFlag.AlignVCenter)
-        layout.addSpacing(8)
 
-        self.language_button = QPushButton("EN  |  VI")
+        self.language_button = QPushButton("EN | VI")
         self.language_button.setObjectName("LangToggleButton")
         self.language_button.setFixedHeight(34)
         self.language_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.language_button.clicked.connect(self._toggle_language)
 
+        self.btn_theme = QPushButton()
+        self.btn_theme.setObjectName("ThemeToggleButton")
+        self.btn_theme.setIconSize(QSize(17, 17))
+        self.btn_theme.setFixedSize(34, 34)
+        self.btn_theme.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_theme.clicked.connect(self._toggle_theme)
+
+        self.btn_help = QPushButton()
+        self.btn_help.setObjectName("HelpButton")
+        self.btn_help.setIcon(_make_help_icon("#334155"))
+        self.btn_help.setIconSize(QSize(18, 18))
+        self.btn_help.setFixedSize(34, 34)
+        self.btn_help.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_help.clicked.connect(self.open_quick_help)
+
         self.btn_notification = QPushButton()
         self.btn_notification.setObjectName("NotificationButton")
         self.btn_notification.setIcon(_make_bell_icon("#334155"))
         self.btn_notification.setIconSize(QSize(18, 18))
-        self.btn_notification.setFixedSize(36, 36)
+        self.btn_notification.setFixedSize(34, 34)
         self.btn_notification.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self.location_time_label = QLabel("")
         self.location_time_label.setObjectName("LocationTimeLabel")
+        self.location_time_label.setFixedHeight(34)
         self.location_time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        sample_time_text = f"{self._location_name}, 88:88:88"
-        self.location_time_label.setMinimumWidth(
-            self.location_time_label.fontMetrics().horizontalAdvance(sample_time_text) + 28
-        )
 
         self.date_label = QLabel("")
         self.date_label.setObjectName("DateLabel")
+        self.date_label.setFixedHeight(34)
         self.date_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.date_label.setMinimumWidth(
-            self.date_label.fontMetrics().horizontalAdvance("88/88/8888") + 28
-        )
 
         for widget in (
             self.language_button,
+            self.btn_theme,
+            self.btn_help,
             self.btn_notification,
             self.location_time_label,
             self.date_label,
@@ -785,23 +1152,102 @@ class MainWindow(QMainWindow):
             layout.addWidget(widget, alignment=Qt.AlignmentFlag.AlignVCenter)
         return header
 
+    def _setup_global_shortcuts(self) -> None:
+        self._sc_help_f1 = QShortcut(QKeySequence("F1"), self)
+        self._sc_help_f1.activated.connect(self.open_quick_help)
+        self._sc_help_q = QShortcut(QKeySequence("Shift+?"), self)
+        self._sc_help_q.activated.connect(self.open_quick_help)
+
+    def open_quick_help(self) -> None:
+        dlg = _QuickHelpDialog(self._current_key, self)
+        dlg.exec()
+        dlg.deleteLater()
+
+    def _sync_sidebar_density(self) -> None:
+        compact = self.height() <= 685
+        if compact == self._sidebar_compact:
+            return
+        self._sidebar_compact = compact
+        if compact:
+            self._sidebar_layout.setContentsMargins(20, 16, 20, 12)
+            self._sidebar_layout.setSpacing(4)
+            self._brand_spacer_widget.setFixedHeight(4)
+            self.account_button.setFixedHeight(46)
+        else:
+            self._sidebar_layout.setContentsMargins(24, 28, 24, 20)
+            self._sidebar_layout.setSpacing(10)
+            self._brand_spacer_widget.setFixedHeight(14)
+            self.account_button.setFixedHeight(54)
+        self.navigation.setProperty("compact", "true" if compact else "false")
+        self.navigation.style().unpolish(self.navigation)
+        self.navigation.style().polish(self.navigation)
+        self._populate_sidebar()
+        if self._current_key is not None:
+            self._sync_sidebar(self._current_key)
+
     def _update_location_time(self) -> None:
         now = datetime.now()
-        self.location_time_label.setText(f"{self._location_name}, {now:%H:%M:%S}")
-        self.date_label.setText(f"{now:%d/%m/%Y}")
+        compact_clock = 0 < self.width() < 1120
+        if hasattr(self, "_header_layout"):
+            if compact_clock:
+                self._header_layout.setContentsMargins(14, 0, 14, 0)
+                self._header_layout.setSpacing(5)
+            else:
+                self._header_layout.setContentsMargins(24, 0, 24, 0)
+                self._header_layout.setSpacing(8)
+
+        chip_font = QFont("Inter")
+        chip_font.setPixelSize(12)
+        chip_font.setWeight(QFont.Weight.DemiBold)
+        fm = QFontMetrics(chip_font)
+        pad_px = 18 if compact_clock else 20
+
+        if compact_clock:
+            self.location_time_label.setText(f"{self._location_name}, {now:%H:%M}")
+            sample = f"{self._location_name}, 88:88"
+        else:
+            self.location_time_label.setText(f"{self._location_name}, {now:%H:%M:%S}")
+            sample = f"{self._location_name}, 88:88:88"
+        self.location_time_label.setMinimumWidth(fm.horizontalAdvance(sample) + pad_px)
+        date_str = f"{now:%d/%m/%Y}"
+        self.date_label.setText(date_str)
+        self.date_label.setMinimumWidth(fm.horizontalAdvance("88/88/8888") + pad_px)
 
     def _toggle_language(self) -> None:
         cfg = self._settings.load()
         cfg.language = language_manager().toggle_language()
         self._settings.save(cfg)
 
+    def _toggle_theme(self) -> None:
+        new_theme = theme_manager().toggle_theme()
+        cfg = self._settings.load()
+        if cfg.theme != new_theme:
+            cfg.theme = new_theme
+            self._settings.save(cfg)
+
+    def _sync_theme_icons(self, active_theme: str = "") -> None:
+        is_dark = (active_theme or theme_manager().theme) == "dark"
+        styles_dir = Path(__file__).parent / "styles"
+        icon_file = styles_dir / ("lucide_sun.svg" if is_dark else "lucide_moon.svg")
+        self.btn_theme.setIcon(QIcon(str(icon_file)))
+        self.btn_theme.setToolTip(
+            tr("header.theme_to_light") if is_dark else tr("header.theme_to_dark")
+        )
+        icon_color = "#CBD5E1" if is_dark else "#334155"
+        self.btn_help.setIcon(_make_help_icon(icon_color))
+        self.btn_notification.setIcon(_make_bell_icon(icon_color))
+
     def _translate_header(self, _language: str = "") -> None:
         self.brand_subtitle.setText(tr("header.brand_subtitle"))
         self.account_logout_action.setText(tr("header.logout"))
         self.account_button.retranslate()
+        self.btn_help.setToolTip(tr("header.help_tooltip"))
+        self.btn_theme.setToolTip(
+            tr("header.theme_to_light") if theme_manager().is_dark else tr("header.theme_to_dark")
+        )
         self.btn_notification.setToolTip(tr("header.notifications_tooltip"))
         self.language_button.setText(
-            "VI  |  EN" if language_manager().language == "vi" else "EN  |  VI"
+            "VI | EN" if language_manager().language == "vi" else "EN | VI"
         )
         self.language_button.setToolTip(tr("header.language_tooltip"))
         self._populate_sidebar()
@@ -1226,17 +1672,7 @@ class MainWindow(QMainWindow):
                 (page_lbl, key, tr("header.breadcrumb_nav_tooltip", page=page_lbl))
             )
 
-        session = self._active_session()
-        badge_txt = ""
-        badge_tip = ""
-        if spec.parent is not None and session is not None:
-            full_sid = session.session_id
-            badge_tip = f"{full_sid}  ·  {session.box_code.text}"
-            badge_txt = f"{full_sid[:16]}…" if len(full_sid) > 18 else full_sid
-
-        self.breadcrumb.set_segments(
-            segments, session_badge=badge_txt, session_tooltip=badge_tip
-        )
+        self.breadcrumb.set_segments(segments)
 
     def _sync_sidebar(self, key: PageKey) -> None:
         """Highlight the corresponding sidebar item (or parent item for workflow steps)."""
@@ -1284,6 +1720,8 @@ class MainWindow(QMainWindow):
         if self._fade_target is not None:
             self._clear_fade_effect()
         super().resizeEvent(event)
+        self._sync_sidebar_density()
+        self._update_location_time()
 
     def _show_notice(self, text: str) -> None:
         self.notice_label.setText(text)

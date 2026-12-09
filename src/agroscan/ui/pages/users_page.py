@@ -48,7 +48,7 @@ class UsersPage(ScrollPage):
         self.body.addWidget(
             PageHeader(
                 "Users & Access Control",
-                "Manage workstation accounts, role assignments (Admin, Inspector, Reviewer), passwords, and status.",
+                "",
                 is_mock=False,
             )
         )

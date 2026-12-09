@@ -26,9 +26,9 @@ _TONES: dict[Enum, str] = {
     SessionStatus.COMPLETED:       "neutral",
 }
 
-# Biểu tượng đi kèm để trạng thái không chỉ dựa vào màu
+# Biểu tượng đi kèm đảm bảo hiển thị sắc nét trên font Inter mọi nền tảng
 _ICONS: dict[str, str] = {
-    "good": "✔", "critical": "✖", "warning": "▲", "info": "●", "neutral": "■",
+    "good": "✓", "critical": "×", "warning": "!", "info": "●", "neutral": "■",
 }
 
 

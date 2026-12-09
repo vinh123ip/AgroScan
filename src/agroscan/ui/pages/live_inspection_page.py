@@ -17,8 +17,8 @@ from pathlib import Path
 from typing import Optional
 import weakref
 
-from PySide6.QtCore import QBuffer, QIODevice, QObject, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QColor, QFont, QImage, QImageReader, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtCore import QBuffer, QIODevice, QObject, QPointF, QRectF, QSize, Qt, QTimer, Signal, Slot
+from PySide6.QtGui import QColor, QFont, QIcon, QImage, QImageReader, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut
 from PySide6.QtMultimedia import (
     QCamera,
     QCameraDevice,
@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -184,6 +185,87 @@ def _shutdown_all_preview_lifetimes() -> None:
 atexit.register(_shutdown_all_preview_lifetimes)
 
 
+def _make_cam_icon(color_hex: str = "#334155") -> QIcon:
+    pix = QPixmap(36, 36)
+    pix.fill(Qt.GlobalColor.transparent)
+    pix.setDevicePixelRatio(2.0)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor(color_hex), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.drawRoundedRect(QRectF(2.0, 4.5, 10.5, 9.0), 2.0, 2.0)
+    tri = QPainterPath()
+    tri.moveTo(12.5, 7.2)
+    tri.lineTo(16.2, 5.2)
+    tri.lineTo(16.2, 12.8)
+    tri.closeSubpath()
+    p.drawPath(tri)
+    p.end()
+    return QIcon(pix)
+
+
+def _make_play_icon(color_hex: str = "#FFFFFF") -> QIcon:
+    pix = QPixmap(32, 32)
+    pix.fill(Qt.GlobalColor.transparent)
+    pix.setDevicePixelRatio(2.0)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor(color_hex), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    tri = QPainterPath()
+    tri.moveTo(4.5, 3.2)
+    tri.lineTo(12.8, 8.0)
+    tri.lineTo(4.5, 12.8)
+    tri.closeSubpath()
+    p.drawPath(tri)
+    p.end()
+    return QIcon(pix)
+
+
+def _make_no_camera_pixmap() -> QPixmap:
+    pix = QPixmap(88, 88)
+    pix.fill(Qt.GlobalColor.transparent)
+    pix.setDevicePixelRatio(2.0)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.setPen(QPen(QColor("#475569"), 2.2))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawEllipse(QRectF(4.0, 4.0, 36.0, 36.0))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#475569"))
+    p.drawEllipse(QRectF(17.0, 17.0, 10.0, 10.0))
+    p.end()
+    return pix
+
+
+def _make_detector_cube_icon(color_hex: str = "#334155") -> QIcon:
+    pix = QPixmap(36, 36)
+    pix.fill(Qt.GlobalColor.transparent)
+    pix.setDevicePixelRatio(2.0)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor(color_hex), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    cx, top_y, mid_y, bot_y = 9.0, 2.2, 6.0, 15.8
+    lx, rx = 2.8, 15.2
+    pts = [
+        QPointF(cx, top_y),
+        QPointF(rx, mid_y),
+        QPointF(rx, 18.0 - mid_y),
+        QPointF(cx, bot_y),
+        QPointF(lx, 18.0 - mid_y),
+        QPointF(lx, mid_y),
+    ]
+    for i in range(len(pts)):
+        p.drawLine(pts[i], pts[(i + 1) % len(pts)])
+    center = QPointF(cx, 9.4)
+    p.drawLine(QPointF(lx, mid_y), center)
+    p.drawLine(QPointF(rx, mid_y), center)
+    p.drawLine(center, QPointF(cx, bot_y))
+    p.end()
+    return QIcon(pix)
+
+
 class _ZonePill(QLabel):
     """Clickable side pill (Top / Left / Right / Bottom / Inner)."""
 
@@ -270,10 +352,12 @@ class LiveInspectionPage(QWidget):
 
         self._realtime_timer = QTimer(self)
         self._realtime_timer.setInterval(self._REALTIME_INTERVAL_MS)
+        self._is_compact_layout: Optional[bool] = None
 
         self._init_ui()
         self._connect_signals()
         self._set_session_widgets_enabled(False)
+        self._apply_responsive_layout(force=True)
 
     # ------------------------------------------------------------------
     # UI
@@ -284,24 +368,24 @@ class LiveInspectionPage(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        page_scroll = QScrollArea()
-        page_scroll.setObjectName("PageScrollArea")
-        page_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        page_scroll.setWidgetResizable(True)
-        page_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        page_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.page_scroll = QScrollArea()
+        self.page_scroll.setObjectName("PageScrollArea")
+        self.page_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.page_scroll.setWidgetResizable(True)
+        self.page_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.page_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
 
         page_content = QWidget()
         page_content.setObjectName("ScrollContent")
         page_content.setMinimumWidth(0)
-        root = QVBoxLayout(page_content)
-        root.setContentsMargins(32, 24, 32, 24)
-        root.setSpacing(16)
+        self._root_layout = QVBoxLayout(page_content)
+        self._root_layout.setContentsMargins(24, 18, 24, 22)
+        self._root_layout.setSpacing(14)
 
         # Session header
         header = QHBoxLayout()
         title_col = QVBoxLayout()
-        title_col.setSpacing(6)
+        title_col.setSpacing(4)
         self.page_title_label = QLabel(tr("live.title"))
         self.page_title_label.setObjectName("PageTitleSmall")
         self.page_title_label.setWordWrap(True)
@@ -313,101 +397,134 @@ class LiveInspectionPage(QWidget):
         header.addLayout(title_col, 1)
         self.status_badge = StatusBadge()
         header.addWidget(self.status_badge, alignment=Qt.AlignmentFlag.AlignTop)
-        root.addLayout(header)
+        self._root_layout.addLayout(header)
 
-        body = QHBoxLayout()
-        body.setSpacing(18)
-        body.addLayout(self._build_camera_column(), 3)
-        body.addWidget(self._build_side_panel(), 1)
-        root.addLayout(body, 1)
+        self._body_grid = QGridLayout()
+        self._body_grid.setContentsMargins(0, 0, 0, 0)
+        self._body_grid.setHorizontalSpacing(18)
+        self._body_grid.setVerticalSpacing(14)
 
-        page_scroll.setWidget(page_content)
-        outer.addWidget(page_scroll)
+        self._camera_col_widget = QWidget()
+        self._camera_col_widget.setMinimumWidth(0)
+        cam_col_layout = self._build_camera_column()
+        cam_col_layout.setContentsMargins(0, 0, 0, 0)
+        self._camera_col_widget.setLayout(cam_col_layout)
+
+        self._side_panel_widget = self._build_side_panel()
+        self._body_grid.addWidget(self._camera_col_widget, 0, 0)
+        self._body_grid.addWidget(self._side_panel_widget, 0, 1)
+        self._body_grid.setColumnStretch(0, 1)
+        self._body_grid.setColumnStretch(1, 0)
+        self._root_layout.addLayout(self._body_grid, 1)
+
+        self.page_scroll.setWidget(page_content)
+        outer.addWidget(self.page_scroll)
 
     def _build_camera_column(self) -> QVBoxLayout:
         column = QVBoxLayout()
-        column.setSpacing(12)
+        column.setSpacing(10)
 
-        # Feed Mode & Simulation Controls (D-031)
-        source_bar = QHBoxLayout()
-        source_bar.setSpacing(10)
-        source_lbl = QLabel("Feed Source:")
-        source_lbl.setObjectName("InlineFormLabel")
-        source_bar.addWidget(source_lbl)
+        # Feed Mode & Detector Toolbar (D-031) — responsive 1-row or 2-row grid
+        self._source_grid = QGridLayout()
+        self._source_grid.setContentsMargins(0, 0, 0, 0)
+        self._source_grid.setHorizontalSpacing(8)
+        self._source_grid.setVerticalSpacing(8)
+        self._source_two_rows: Optional[bool] = None
+
+        self._feed_group = QWidget()
+        self._feed_group.setMinimumWidth(0)
+        feed_row = QHBoxLayout(self._feed_group)
+        feed_row.setContentsMargins(0, 0, 0, 0)
+        feed_row.setSpacing(8)
+
+        self.feed_source_label = QLabel("Feed")
+        self.feed_source_label.setObjectName("InlineFormLabel")
+        feed_row.addWidget(self.feed_source_label)
 
         self.feed_mode_combo = QComboBox()
         self.feed_mode_combo.setObjectName("FormCombo")
-        self.feed_mode_combo.addItem("🎥  Physical Camera", userData="camera")
-        self.feed_mode_combo.addItem("🧪  Simulation Feed", userData="simulation")
-        self.feed_mode_combo.setMinimumWidth(130)
-        self.feed_mode_combo.setMaximumWidth(210)
-        self.feed_mode_combo.setSizeAdjustPolicy(
-            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-        )
-        self.feed_mode_combo.setMinimumContentsLength(10)
-        source_bar.addWidget(self.feed_mode_combo)
+        self.feed_mode_combo.setIconSize(QSize(16, 16))
+        self.feed_mode_combo.addItem(_make_cam_icon("#334155"), "Physical Camera", userData="camera")
+        self.feed_mode_combo.addItem(_make_play_icon("#2563EB"), "Simulation Feed", userData="simulation")
+        self.feed_mode_combo.setFixedHeight(38)
+        self.feed_mode_combo.setMinimumWidth(156)
+        self.feed_mode_combo.setMaximumWidth(214)
+        feed_row.addWidget(self.feed_mode_combo)
 
         # Import sits right next to the feed source (loads an image onto the feed only)
         self.btn_import = QPushButton(tr("live.import"))
         self.btn_import.setObjectName("SecondaryButton")
-        self.btn_import.setFixedHeight(42)
-        self.btn_import.setMinimumWidth(96)
+        self.btn_import.setFixedHeight(38)
+        self.btn_import.setMinimumWidth(84)
+        self.btn_import.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.btn_import.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_import.setToolTip("Load an image file onto the inspection feed")
         self.btn_import.clicked.connect(self._import_original)
-        source_bar.addWidget(self.btn_import)
+        feed_row.addWidget(self.btn_import)
+
+        self._extra_source_group = QWidget()
+        self._extra_source_group.setMinimumWidth(0)
+        extra_src_row = QHBoxLayout(self._extra_source_group)
+        extra_src_row.setContentsMargins(0, 0, 0, 0)
+        extra_src_row.setSpacing(8)
 
         self.sim_controls_widget = QWidget()
         self.sim_controls_widget.setMinimumWidth(0)
         sim_layout = QHBoxLayout(self.sim_controls_widget)
         sim_layout.setContentsMargins(0, 0, 0, 0)
-        sim_layout.setSpacing(8)
+        sim_layout.setSpacing(6)
 
-        sample_lbl = QLabel("Sample:")
-        sample_lbl.setObjectName("InlineFormLabel")
-        sim_layout.addWidget(sample_lbl)
+        self.sample_lbl = QLabel("Sample")
+        self.sample_lbl.setObjectName("InlineFormLabel")
+        sim_layout.addWidget(self.sample_lbl)
 
         self.sim_sample_combo = QComboBox()
         self.sim_sample_combo.setObjectName("FormCombo")
-        self.sim_sample_combo.setMinimumWidth(130)
+        self.sim_sample_combo.setFixedHeight(38)
+        self.sim_sample_combo.setMinimumWidth(140)
         self.sim_sample_combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
         self.sim_sample_combo.setMinimumContentsLength(10)
-        self.sim_sample_combo.addItem("🍌 Fresh Bananas (Pass)", userData="fresh")
-        self.sim_sample_combo.addItem("🍌 Bruised Bananas (Fail - 15% bruised)", userData="bruised")
-        self.sim_sample_combo.addItem("🍌 Rotten Bananas (Fail - 1 critical rotten)", userData="rotten")
-        self.sim_sample_combo.addItem("🍎 Fresh Apples (Pass)", userData="apple_fresh")
+        self.sim_sample_combo.addItem("Fresh Bananas (Pass)", userData="fresh")
+        self.sim_sample_combo.addItem("Bruised Bananas (Fail · 15%)", userData="bruised")
+        self.sim_sample_combo.addItem("Rotten Bananas (Fail · Critical)", userData="rotten")
+        self.sim_sample_combo.addItem("Fresh Apples (Pass)", userData="apple_fresh")
         sim_layout.addWidget(self.sim_sample_combo, 1)
 
         self.sim_controls_widget.setVisible(False)
-        source_bar.addWidget(self.sim_controls_widget, 1)
+        extra_src_row.addWidget(self.sim_controls_widget, 1)
 
-        self.apple_preset_label = QLabel("Detector:")
-        self.apple_preset_label.setObjectName("FormLabel")
+        self.apple_preset_label = QLabel("Detector")
+        self.apple_preset_label.setObjectName("InlineFormLabel")
         self.apple_preset_label.setVisible(False)
         self.apple_preset_combo = QComboBox()
         self.apple_preset_combo.setObjectName("FormCombo")
-        self.apple_preset_combo.addItem("📦 Open Box (1280)", userData="open_box")
-        self.apple_preset_combo.addItem("🥗 Tray (960)", userData="tray")
-        self.apple_preset_combo.addItem("🧪 Baseline 3-Class", userData="baseline")
-        self.apple_preset_combo.setFixedWidth(185)
+        self.apple_preset_combo.setIconSize(QSize(16, 16))
+        self.apple_preset_combo.setFixedHeight(38)
+        self.apple_preset_combo.setMinimumWidth(164)
+        self.apple_preset_combo.setMaximumWidth(232)
+        self.apple_preset_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.apple_preset_combo.setMinimumContentsLength(10)
+        self.apple_preset_combo.addItem(_make_detector_cube_icon("#334155"), "Open Box (1280×720)", userData="open_box")
+        self.apple_preset_combo.addItem(_make_detector_cube_icon("#334155"), "Tray (960×540)", userData="tray")
+        self.apple_preset_combo.addItem("Baseline 3-Class", userData="baseline")
         self.apple_preset_combo.setVisible(False)
-        source_bar.addWidget(self.apple_preset_label)
-        source_bar.addWidget(self.apple_preset_combo)
+        extra_src_row.addWidget(self.apple_preset_label)
+        extra_src_row.addWidget(self.apple_preset_combo, 1)
 
-        source_bar.addStretch()
         self.overlay_toggle_check = QCheckBox(tr("live.overlay_toggle"))
         self.overlay_toggle_check.setChecked(True)
         self.overlay_toggle_check.setToolTip(
             "Toggle live YOLO bounding boxes and cumulative multi-batch count HUD overlays."
         )
-        source_bar.addWidget(self.overlay_toggle_check)
-        column.addLayout(source_bar)
+        column.addLayout(self._source_grid)
 
         self.camera_stack = QStackedWidget()
         self.camera_stack.setObjectName("CameraFrame")
-        self.camera_stack.setMinimumHeight(280)
+        self.camera_stack.setMinimumHeight(256)
 
         self.video_widget = LiveVideoOverlayWidget(attach_sink=True)
         self._capture_session.setVideoOutput(self.video_widget.videoSink())
@@ -417,34 +534,37 @@ class LiveInspectionPage(QWidget):
         no_camera.setObjectName("NoCameraPanel")
         nc_layout = QVBoxLayout(no_camera)
         nc_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        nc_layout.setSpacing(12)
-        nc_icon = QLabel("◉")
-        nc_icon.setObjectName("NoCameraIcon")
-        nc_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        nc_layout.setSpacing(10)
+        self.nc_icon = QLabel()
+        self.nc_icon.setObjectName("NoCameraIcon")
+        self.nc_icon.setPixmap(_make_no_camera_pixmap())
+        self.nc_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.no_camera_title = QLabel("No camera detected")
         self.no_camera_title.setObjectName("NoCameraTitle")
         self.no_camera_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.no_camera_text = QLabel(
-            "AgroScan requires an inspection feed. Connect the physical camera, "
-            "or switch to Simulation Feed to continue in Demo Mode."
-        )
+        self.no_camera_text = QLabel("Connect a physical camera or use Simulation Feed.")
         self.no_camera_text.setObjectName("PageSubtitle")
         self.no_camera_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.no_camera_text.setWordWrap(True)
 
         nc_btn_row = QHBoxLayout()
         nc_btn_row.setSpacing(10)
+        nc_btn_row.addStretch()
         self.btn_retry_camera = QPushButton("Retry")
         self.btn_retry_camera.setObjectName("SecondaryButton")
-        self.btn_retry_camera.setFixedSize(110, 40)
-        self.btn_switch_sim = QPushButton("🧪  Use Simulation Feed")
+        self.btn_retry_camera.setFixedSize(88, 38)
+        self.btn_retry_camera.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_switch_sim = QPushButton("Use Simulation Feed")
+        self.btn_switch_sim.setIcon(_make_play_icon("#FFFFFF"))
+        self.btn_switch_sim.setIconSize(QSize(14, 14))
         self.btn_switch_sim.setObjectName("PrimaryButton")
-        self.btn_switch_sim.setFixedHeight(40)
+        self.btn_switch_sim.setFixedHeight(38)
         self.btn_switch_sim.setCursor(Qt.CursorShape.PointingHandCursor)
         nc_btn_row.addWidget(self.btn_retry_camera)
         nc_btn_row.addWidget(self.btn_switch_sim)
+        nc_btn_row.addStretch()
 
-        nc_layout.addWidget(nc_icon)
+        nc_layout.addWidget(self.nc_icon)
         nc_layout.addWidget(self.no_camera_title)
         nc_layout.addWidget(self.no_camera_text)
         nc_layout.addLayout(nc_btn_row)
@@ -458,7 +578,7 @@ class LiveInspectionPage(QWidget):
         sim_p_layout.setContentsMargins(0, 0, 0, 0)
         sim_p_layout.setSpacing(0)
         self.sim_frame_label = LiveVideoOverlayWidget(attach_sink=False)
-        self.sim_frame_label.setMinimumHeight(280)
+        self.sim_frame_label.setMinimumHeight(256)
         sim_p_layout.addWidget(self.sim_frame_label)
         self.camera_stack.addWidget(sim_panel)
         self._sim_panel = sim_panel
@@ -476,12 +596,77 @@ class LiveInspectionPage(QWidget):
         self.btn_deep.setObjectName("SecondaryButton")
         self.btn_capture = QPushButton(tr("live.capture_btn"))
         self.btn_capture.setObjectName("PrimaryButton")
-        for btn, width in ((self.btn_deep, 140), (self.btn_capture, 150)):
-            btn.setFixedHeight(44)
+        self.btn_capture.setToolTip("Capture Evidence (F5)")
+        for btn, width in ((self.btn_deep, 132), (self.btn_capture, 146)):
+            btn.setFixedHeight(40)
             btn.setMinimumWidth(width)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             controls.addWidget(btn)
         column.addLayout(controls)
+
+        # Compact 1-Column Action & Count Bar (shown automatically when window width < 1120px)
+        self.compact_action_bar = QFrame()
+        self.compact_action_bar.setObjectName("FormCard")
+        self.compact_action_bar.setMinimumWidth(0)
+        cbar = QHBoxLayout(self.compact_action_bar)
+        cbar.setContentsMargins(16, 12, 16, 12)
+        cbar.setSpacing(14)
+
+        c_frame_col = QVBoxLayout()
+        c_frame_col.setSpacing(2)
+        c_frame_hdr = QLabel("IN FRAME")
+        c_frame_hdr.setObjectName("MetricTileKey")
+        self.compact_in_frame_val = QLabel("0")
+        self.compact_in_frame_val.setObjectName("CompactSummary")
+        c_frame_col.addWidget(c_frame_hdr)
+        c_frame_col.addWidget(self.compact_in_frame_val)
+        cbar.addLayout(c_frame_col)
+
+        c_sep1 = QFrame()
+        c_sep1.setObjectName("IntakeVertSep")
+        c_sep1.setFixedHeight(28)
+        cbar.addWidget(c_sep1)
+
+        c_box_col = QVBoxLayout()
+        c_box_col.setSpacing(2)
+        c_box_hdr = QLabel("BOX TOTAL")
+        c_box_hdr.setObjectName("MetricTileBlueKey")
+        self.compact_box_total_val = QLabel("0 (0/1)")
+        self.compact_box_total_val.setObjectName("CompactSummary")
+        self.compact_box_total_val.setStyleSheet("color: #1D4ED8;")
+        c_box_col.addWidget(c_box_hdr)
+        c_box_col.addWidget(self.compact_box_total_val)
+        cbar.addLayout(c_box_col)
+
+        c_sep2 = QFrame()
+        c_sep2.setObjectName("IntakeVertSep")
+        c_sep2.setFixedHeight(28)
+        cbar.addWidget(c_sep2)
+
+        c_views_col = QVBoxLayout()
+        c_views_col.setSpacing(2)
+        c_views_hdr = QLabel("VIEWS")
+        c_views_hdr.setObjectName("MetricTileKey")
+        self.compact_views_val = QLabel("0/4")
+        self.compact_views_val.setObjectName("CompactSummary")
+        c_views_col.addWidget(c_views_hdr)
+        c_views_col.addWidget(self.compact_views_val)
+        cbar.addLayout(c_views_col)
+
+        cbar.addStretch(1)
+
+        self.btn_discard_compact = QPushButton("Discard")
+        self.btn_discard_compact.setObjectName("DangerButton")
+        self.btn_discard_compact.setFixedHeight(38)
+        self.btn_discard_compact.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_finish_compact = QPushButton("Finish Inspection →")
+        self.btn_finish_compact.setObjectName("PrimaryButton")
+        self.btn_finish_compact.setFixedHeight(38)
+        self.btn_finish_compact.setCursor(Qt.CursorShape.PointingHandCursor)
+        cbar.addWidget(self.btn_discard_compact)
+        cbar.addWidget(self.btn_finish_compact)
+        self.compact_action_bar.setVisible(False)
+        column.addWidget(self.compact_action_bar)
 
         # Physical Sub-Batches & Batch Count Control (3.3.5.6)
         self.batch_card = SectionCard(tr("live.batch.title"))
@@ -609,26 +794,20 @@ class LiveInspectionPage(QWidget):
         return column
 
     def _build_side_panel(self) -> QWidget:
-        scroll = QScrollArea()
-        scroll.setObjectName("PageScrollArea")
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setMinimumWidth(280)
-        scroll.setMaximumWidth(372)
-
         panel = QWidget()
         panel.setObjectName("ScrollContent")
+        panel.setMinimumWidth(276)
+        panel.setMaximumWidth(328)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 0, 12, 0)
-        layout.setSpacing(16)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
 
         # Next box & Session Actions at the very top (level with Camera Feed, D-020)
         self.next_card = SectionCard("Next Box")
         self.next_scan_field = QLineEdit()
         self.next_scan_field.setObjectName("FormField")
         self.next_scan_field.setMinimumWidth(0)
-        self.next_scan_field.setPlaceholderText("Scan next box to submit this one")
+        self.next_scan_field.setPlaceholderText("Scan next box QR...")
         self.next_card.body.addWidget(self.next_scan_field)
         self.error_label = QLabel("")
         self.error_label.setObjectName("InlineErrorLabel")
@@ -637,12 +816,12 @@ class LiveInspectionPage(QWidget):
         self.next_card.body.addWidget(self.error_label)
         layout.addWidget(self.next_card)
 
-        self.btn_finish = QPushButton("Finish Inspection  →")
+        self.btn_finish = QPushButton("Finish Inspection →")
         self.btn_finish.setObjectName("PrimaryButton")
         self.btn_discard = QPushButton("Discard Session")
         self.btn_discard.setObjectName("DangerButton")
         for btn in (self.btn_finish, self.btn_discard):
-            btn.setFixedHeight(44)
+            btn.setFixedHeight(42)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             layout.addWidget(btn)
 
@@ -669,41 +848,82 @@ class LiveInspectionPage(QWidget):
         self.handoff_fallback_card.setVisible(False)
         layout.addWidget(self.handoff_fallback_card)
 
-        # Realtime & Cumulative Batch metrics
-        realtime = SectionCard("Realtime & Batch Counts")
+        # Realtime & Cumulative Batch metrics (2 clean side-by-side metric tiles + coverage views)
+        self.realtime_card = SectionCard("Realtime & Batch Counts")
+        tiles_row = QHBoxLayout()
+        tiles_row.setSpacing(10)
+
+        left_tile = QFrame()
+        left_tile.setObjectName("MetricTile")
+        lt_col = QVBoxLayout(left_tile)
+        lt_col.setContentsMargins(12, 10, 12, 10)
+        lt_col.setSpacing(3)
+        lt_key = QLabel("In Frame")
+        lt_key.setObjectName("MetricTileKey")
         self.realtime_total = QLabel("—")
-        self.realtime_total.setObjectName("RealtimeValue")
-        realtime.body.addWidget(QLabel("Objects in frame", objectName="KeyLabel"))
-        realtime.body.addWidget(self.realtime_total)
-        self.realtime_grid = QGridLayout()
-        self.realtime_grid.setVerticalSpacing(8)
-        realtime.body.addLayout(self.realtime_grid)
-        self._realtime_labels: dict[str, QLabel] = {}
-        divider = QFrame()
-        divider.setObjectName("FormDivider")
-        divider.setFrameShape(QFrame.Shape.HLine)
-        realtime.body.addWidget(divider)
-        self.cumulative_title_label = QLabel(tr("live.realtime.cumulative_key"))
-        self.cumulative_title_label.setObjectName("KeyLabel")
-        self.cumulative_title_label.setWordWrap(True)
-        realtime.body.addWidget(self.cumulative_title_label)
-        self.cumulative_box_label = QLabel("0 items  (0/1 batches counted)")
-        self.cumulative_box_label.setObjectName("ValueLabel")
+        self.realtime_total.setObjectName("MetricTileValue")
+        self.in_frame_sub_label = QLabel("—")
+        self.in_frame_sub_label.setObjectName("MetricTileSub")
+        self.in_frame_sub_label.setWordWrap(True)
+        lt_col.addWidget(lt_key)
+        lt_col.addWidget(self.realtime_total)
+        lt_col.addWidget(self.in_frame_sub_label)
+        tiles_row.addWidget(left_tile, 1)
+
+        right_tile = QFrame()
+        right_tile.setObjectName("MetricTileBlue")
+        rt_col = QVBoxLayout(right_tile)
+        rt_col.setContentsMargins(12, 10, 12, 10)
+        rt_col.setSpacing(3)
+        self.cumulative_title_label = QLabel("Box Total")
+        self.cumulative_title_label.setObjectName("MetricTileBlueKey")
+        self.box_total_value_label = QLabel("0")
+        self.box_total_value_label.setObjectName("MetricTileBlueValue")
+        self.cumulative_box_label = QLabel("0/1 batches")
+        self.cumulative_box_label.setObjectName("MetricTileBlueSub")
         self.cumulative_box_label.setWordWrap(True)
-        realtime.body.addWidget(self.cumulative_box_label)
+        rt_col.addWidget(self.cumulative_title_label)
+        rt_col.addWidget(self.box_total_value_label)
+        rt_col.addWidget(self.cumulative_box_label)
+        tiles_row.addWidget(right_tile, 1)
+
+        self.realtime_card.body.addLayout(tiles_row)
+
+        self.realtime_grid_holder = QWidget()
+        self.realtime_grid = QGridLayout(self.realtime_grid_holder)
+        self.realtime_grid.setContentsMargins(0, 2, 0, 2)
+        self.realtime_grid.setVerticalSpacing(4)
+        self.realtime_grid_holder.setVisible(False)
+        self.realtime_card.body.addWidget(self.realtime_grid_holder)
+        self._realtime_labels: dict[str, QLabel] = {}
+
         self.cumulative_breakdown_label = make_hint("—")
-        realtime.body.addWidget(self.cumulative_breakdown_label)
+        self.cumulative_breakdown_label.setVisible(False)
+        self.realtime_card.body.addWidget(self.cumulative_breakdown_label)
+
+        cov_row = QHBoxLayout()
+        cov_row.setContentsMargins(0, 2, 0, 0)
+        cov_lbl = QLabel("Coverage views")
+        cov_lbl.setObjectName("MetricTileSub")
+        self.side_coverage_value_label = QLabel("0 / 4")
+        self.side_coverage_value_label.setObjectName("InlineFormLabel")
+        self.side_coverage_value_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        cov_row.addWidget(cov_lbl)
+        cov_row.addStretch()
+        cov_row.addWidget(self.side_coverage_value_label)
+        self.realtime_card.body.addLayout(cov_row)
+
         self.operational_model_label = QLabel("")
         self.operational_model_label.setObjectName("WarningNote")
         self.operational_model_label.setWordWrap(True)
         self.operational_model_label.setVisible(False)
-        realtime.body.addWidget(self.operational_model_label)
+        self.realtime_card.body.addWidget(self.operational_model_label)
         self.container_advisory_label = QLabel("")
         self.container_advisory_label.setObjectName("WarningNote")
         self.container_advisory_label.setWordWrap(True)
         self.container_advisory_label.setVisible(False)
-        realtime.body.addWidget(self.container_advisory_label)
-        layout.addWidget(realtime)
+        self.realtime_card.body.addWidget(self.container_advisory_label)
+        layout.addWidget(self.realtime_card)
 
         # Deep analysis (VLM Result Panel, schema 1.0)
         self.deep_card = SectionCard("Deep Analysis")
@@ -713,13 +933,14 @@ class LiveInspectionPage(QWidget):
         self.deep_suggestion.setVisible(False)
         self.vlm_panel = VlmResultPanel()
         self.scenario_widget = QWidget()
-        scenario_row = QHBoxLayout(self.scenario_widget)
-        scenario_row.setContentsMargins(0, 0, 0, 0)
-        scenario_row.setSpacing(8)
+        scenario_row = QVBoxLayout(self.scenario_widget)
+        scenario_row.setContentsMargins(0, 2, 0, 0)
+        scenario_row.setSpacing(6)
         scenario_label = QLabel("Demo outcome")
         scenario_label.setObjectName("InlineFormLabel")
         self.scenario_combo = QComboBox()
         self.scenario_combo.setObjectName("FormCombo")
+        self.scenario_combo.setFixedHeight(36)
         self.scenario_combo.setMinimumWidth(0)
         self.scenario_combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
@@ -732,14 +953,14 @@ class LiveInspectionPage(QWidget):
         for scenario in mock_ai.VlmScenario:
             self.scenario_combo.addItem(scenario.value, userData=scenario)
         scenario_row.addWidget(scenario_label)
-        scenario_row.addWidget(self.scenario_combo, 1)
+        scenario_row.addWidget(self.scenario_combo)
         self.scenario_widget.setVisible(self._demo)
         self.deep_card.body.addWidget(self.deep_suggestion)
         self.deep_card.body.addWidget(self.vlm_panel)
         self.deep_card.body.addWidget(self.scenario_widget)
-        layout.addWidget(self.deep_card, 1)
-        scroll.setWidget(panel)
-        return scroll
+        layout.addWidget(self.deep_card)
+        layout.addStretch(1)
+        return panel
 
     def _connect_signals(self) -> None:
         self._media_devices.videoInputsChanged.connect(self._on_devices_changed)
@@ -772,6 +993,8 @@ class LiveInspectionPage(QWidget):
         self.vlm_panel.cancel_requested.connect(self._on_cancel_deep_analysis)
         self.btn_finish.clicked.connect(self._on_finish)
         self.btn_discard.clicked.connect(self._on_discard)
+        self.btn_finish_compact.clicked.connect(self._on_finish)
+        self.btn_discard_compact.clicked.connect(self._on_discard)
         self.next_scan_field.returnPressed.connect(self._on_next_scanned)
         self.next_scan_field.textEdited.connect(lambda: self.error_label.setVisible(False))
         self._capture_shortcut = QShortcut(QKeySequence("F5"), self)
@@ -786,15 +1009,18 @@ class LiveInspectionPage(QWidget):
             self.btn_deep.setText(tr("live.deep_btn"))
         self.btn_finish.setText(tr("live.finish_btn"))
         self.btn_discard.setText(tr("live.discard_btn"))
+        self.btn_finish_compact.setText(tr("live.finish_btn"))
+        self.btn_discard_compact.setText("Discard" if language_manager().language == "en" else "Hủy")
         self.side_label.setText(tr("live.coverage.active_side"))
         self.auto_advance_check.setText(tr("live.coverage.auto_advance"))
-        self.overlay_toggle_check.setText(tr("live.overlay_toggle"))
+        self.overlay_toggle_check.setText(
+            tr("live.overlay_toggle_short") if self._is_compact_layout else tr("live.overlay_toggle")
+        )
         self.batch_select_label.setText(tr("live.batch.active"))
         self.btn_add_batch.setText(tr("live.batch.add_btn"))
         self.btn_remove_batch.setText(tr("live.batch.remove_btn"))
         self.count_image_check.setText(tr("live.batch.mark_count"))
         self.batch_note_field.setPlaceholderText(tr("live.batch.note_placeholder"))
-        self.cumulative_title_label.setText(tr("live.realtime.cumulative_key"))
         self.btn_retry_ai.setText(tr("handoff.retry_btn"))
         self.manual_reason_label.setText(tr("handoff.manual_reason_label"))
         self.manual_fallback_input.setPlaceholderText(tr("handoff.manual_reason_placeholder"))
@@ -864,7 +1090,7 @@ class LiveInspectionPage(QWidget):
         for z, pill in self._zone_pills.items():
             covered = z in cov.captured_zones
             is_req = z in REQUIRED_COVERAGE_ZONES
-            prefix = "✔ " if covered else ("○ " if is_req else "+ ")
+            prefix = "✓ " if covered else ("○ " if is_req else "+ ")
             n_zone = sum(1 for ev in self._evidence if ev.zone == z)
             suffix = f" ({n_zone})" if n_zone > 1 else ""
             pill.setText(f"{prefix}{tr(f'zone.short.{z.value}')}{suffix}")
@@ -872,6 +1098,12 @@ class LiveInspectionPage(QWidget):
             pill.setProperty("active", "true" if z == active_zone else "false")
             pill.style().unpolish(pill)
             pill.style().polish(pill)
+
+        views_txt = f"{cov.covered_required} / {len(cov.required_zones)}"
+        if hasattr(self, "side_coverage_value_label"):
+            self.side_coverage_value_label.setText(views_txt)
+        if hasattr(self, "compact_views_val"):
+            self.compact_views_val.setText(f"{cov.covered_required}/{len(cov.required_zones)}")
 
     # ------------------------------------------------------------------
     # Per-side Evidence view: saved images, pending "+" images, Save / Cancel
@@ -1067,9 +1299,12 @@ class LiveInspectionPage(QWidget):
         self.batch_combo.blockSignals(True)
         self.batch_combo.clear()
         for s in summaries:
-            mark = "✔" if s.has_count_image and s.total_images > 0 else "○"
+            if s.has_count_image and s.total_images > 0:
+                status_txt = f"{s.total_objects} items · Counted"
+            else:
+                status_txt = f"{s.total_objects} items · Open"
             self.batch_combo.addItem(
-                f"Batch #{s.batch_no} ({s.total_objects} · {mark})",
+                f"Batch #{s.batch_no} ({status_txt})",
                 userData=s.batch_no,
             )
         idx = self.batch_combo.findData(self._active_batch)
@@ -1085,7 +1320,7 @@ class LiveInspectionPage(QWidget):
                 w.deleteLater()
 
         for s in summaries[:6]:
-            pill = QLabel(f"{'✔' if (s.has_count_image and s.total_images > 0) else '○'} B{s.batch_no}: {s.total_objects}")
+            pill = QLabel(f"{'✓' if (s.has_count_image and s.total_images > 0) else '○'} B{s.batch_no}: {s.total_objects}")
             pill.setObjectName("CoveragePill")
             pill.setProperty("covered", "true" if (s.has_count_image and s.total_images > 0) else "false")
             self._batch_pills_layout.addWidget(pill)
@@ -1105,14 +1340,19 @@ class LiveInspectionPage(QWidget):
         self.btn_remove_batch.setVisible(self._total_batches > 1 and active_empty)
 
         if hasattr(self, "cumulative_box_label"):
+            self.box_total_value_label.setText(str(agg.total_objects))
             self.cumulative_box_label.setText(
-                f"{agg.total_objects} items  ({counted_batches}/{len(summaries)} batches)"
+                f"{counted_batches}/{len(summaries)} batches"
             )
+            if hasattr(self, "compact_box_total_val"):
+                self.compact_box_total_val.setText(f"{agg.total_objects} ({counted_batches}/{len(summaries)})")
             if agg.class_counts:
                 parts = [f"{cls.capitalize()}: {cnt}" for cls, cnt in agg.class_counts.items()]
                 self.cumulative_breakdown_label.setText("  ·  ".join(parts))
+                self.cumulative_breakdown_label.setVisible(True)
             else:
                 self.cumulative_breakdown_label.setText("—")
+                self.cumulative_breakdown_label.setVisible(False)
 
     def _sync_viewport_overlays(self) -> None:
         summaries = self.batch_summaries
@@ -1180,11 +1420,9 @@ class LiveInspectionPage(QWidget):
         self._refresh_batch_ui()
         self._sync_viewport_overlays()
 
-        self.session_label.setText(
-            f"{session.session_id}   ·   Box {session.box_code}   ·   {session.product.name}"
-            f"   ·   Inspector: {session.inspector}   ·   {session.station}"
-        )
+        self._update_session_subtitle()
         self.status_badge.set_value(session.status)
+        self.in_frame_sub_label.setText(session.product.name)
         product_code = session.product.code.strip().lower()
         avail_presets = self._available_khang_presets(product_code)
         self._active_khang_presets = tuple(avail_presets)
@@ -1202,27 +1440,29 @@ class LiveInspectionPage(QWidget):
         self.container_advisory_label.setVisible(False)
         self._set_operational_model_warning(None)
         has_bundle = bool(avail_presets)
-        self.apple_preset_label.setText(f"{session.product.name} Detector:")
-        self.apple_preset_label.setVisible(has_bundle)
+        self._has_detector_bundle = has_bundle
+        self.apple_preset_label.setText("Detector")
+        self.apple_preset_label.setVisible(has_bundle and not bool(self._is_compact_layout))
         self.apple_preset_combo.setVisible(has_bundle)
         self.apple_preset_combo.blockSignals(True)
         self.apple_preset_combo.clear()
+        cube_icon = _make_detector_cube_icon("#334155")
         if has_bundle:
             preset_labels = {
-                "open_box": "🍎 Open Box (1280)" if product_code == "apple" else "📦 Open Box (1280)",
-                "tray": "🍎 Tray (960)" if product_code == "apple" else "🥗 Tray (960)",
+                "open_box": "Open Box (1280×720)",
+                "tray": "Tray (960×540)",
             }
             for preset in avail_presets:
                 self.apple_preset_combo.addItem(
+                    cube_icon,
                     preset_labels.get(preset, preset.replace("_", " ").title()),
                     userData=preset,
                 )
-            self.apple_preset_combo.addItem("🧪 Baseline 3-Class", userData="baseline")
+            self.apple_preset_combo.addItem("Baseline 3-Class", userData="baseline")
 
             if assigned_preset is not None:
                 desired_preset = assigned_preset
             elif session.order.lot_id is not None and assigned_model:
-                # Operational PostgreSQL profile specifies a non-Khang detector; respect it to avoid submit rejection.
                 desired_preset = "baseline"
             elif "open_box" in avail_presets:
                 desired_preset = "open_box"
@@ -1232,7 +1472,7 @@ class LiveInspectionPage(QWidget):
             if idx >= 0:
                 self.apple_preset_combo.setCurrentIndex(idx)
         else:
-            self.apple_preset_combo.addItem("🧪 Baseline 3-Class", userData="baseline")
+            self.apple_preset_combo.addItem("Baseline 3-Class", userData="baseline")
         self.apple_preset_combo.blockSignals(False)
         self._sync_apple_detector_preset()
         self._sync_realtime_classes()
@@ -1400,7 +1640,7 @@ class LiveInspectionPage(QWidget):
         if self._session is None:
             self._frame_history.clear()
             self._build_realtime_rows([])
-            self.realtime_total.setText("—")
+            self._set_in_frame_count("—")
             return
         if self._use_khang_detector() and not self._is_sim_mode:
             engine_classes = getattr(self._khang_apple_engine, "class_names", None)
@@ -1413,7 +1653,7 @@ class LiveInspectionPage(QWidget):
             classes = list(self._session.product.detect_classes)
         self._frame_history = {cls: deque(maxlen=self._SMOOTHING_FRAMES) for cls in classes}
         self._build_realtime_rows(classes)
-        self.realtime_total.setText("—")
+        self._set_in_frame_count("—")
 
     def _sync_apple_detector_preset(self) -> None:
         self._invalidate_preview()
@@ -1474,6 +1714,7 @@ class LiveInspectionPage(QWidget):
         self._detection = self._deep_analysis = None
         self._last_container_check = None
         self._active_khang_presets = ()
+        self._has_detector_bundle = False
         self._khang_apple_engine.unload()
         self.apple_preset_label.setVisible(False)
         self.apple_preset_combo.setVisible(False)
@@ -1482,7 +1723,8 @@ class LiveInspectionPage(QWidget):
         self._set_operational_model_warning(None)
         self._frame_history.clear()
         self._build_realtime_rows([])
-        self.realtime_total.setText("—")
+        self.in_frame_sub_label.setText("—")
+        self._set_in_frame_count("—")
         self._active_batch = 1
         self._total_batches = 1
         self._batch_notes.clear()
@@ -1590,7 +1832,7 @@ class LiveInspectionPage(QWidget):
         self.no_camera_title.setText(title)
         self.camera_stack.setCurrentWidget(self._no_camera_panel)
         self.camera_label.setText("Camera: not available")
-        self.realtime_total.setText("—")
+        self._set_in_frame_count("—")
         self._update_buttons()
 
     def _on_devices_changed(self) -> None:
@@ -1604,6 +1846,26 @@ class LiveInspectionPage(QWidget):
     # Realtime metrics (simulated, D-026: frame counts + moving average)
     # ------------------------------------------------------------------
 
+    def _set_in_frame_count(self, value_text: str) -> None:
+        self.realtime_total.setText(value_text)
+        prod = self._session.product.name if self._session is not None else ""
+        if hasattr(self, "compact_in_frame_val"):
+            self.compact_in_frame_val.setText(f"{value_text} {prod}".strip())
+
+    def _update_session_subtitle(self) -> None:
+        if self._session is None:
+            self.session_label.setText("No active session")
+            return
+        s = self._session
+        if self._is_compact_layout:
+            self.session_label.setText(
+                f"{s.session_id} · {s.box_code} · {s.product.name} · {s.station}"
+            )
+        else:
+            self.session_label.setText(
+                f"{s.session_id} · Box {s.box_code} · {s.product.name} · {s.inspector} · {s.station}"
+            )
+
     def _build_realtime_rows(self, classes: list[str]) -> None:
         while self.realtime_grid.count():
             widget = self.realtime_grid.takeAt(0).widget()
@@ -1613,13 +1875,14 @@ class LiveInspectionPage(QWidget):
         self._realtime_labels = {}
         for row, cls in enumerate(classes):
             name = QLabel(cls.capitalize())
-            name.setObjectName("FormLabel")
+            name.setObjectName("InlineFormLabel")
             value = QLabel("—")
-            value.setObjectName("ValueLabel")
+            value.setObjectName("HintLabel")
             value.setAlignment(Qt.AlignmentFlag.AlignRight)
             self.realtime_grid.addWidget(name, row, 0)
             self.realtime_grid.addWidget(value, row, 1)
             self._realtime_labels[cls] = value
+        self.realtime_grid_holder.setVisible(False)
 
     def _apply_realtime_counts(self, counts: dict[str, int]) -> None:
         for cls, count in counts.items():
@@ -1629,11 +1892,12 @@ class LiveInspectionPage(QWidget):
             cls: sum(h) / len(h) for cls, h in self._frame_history.items() if h
         }
         total = sum(smoothed.values())
-        self.realtime_total.setText(f"{total:.0f}")
+        self._set_in_frame_count(f"{total:.0f}")
         for cls, value in smoothed.items():
             if cls in self._realtime_labels:
                 share = value / total if total else 0
-                self._realtime_labels[cls].setText(f"{value:.0f}   ({share:.0%})")
+                self._realtime_labels[cls].setText(f"{value:.0f} ({share:.0%})")
+        self.realtime_grid_holder.setVisible(bool(smoothed) and total > 0)
 
     def _invalidate_preview(self) -> None:
         self._preview_revision += 1
@@ -2007,7 +2271,7 @@ class LiveInspectionPage(QWidget):
                     DetectedUnit(box.x1, box.y1, box.width, box.height, box.label, box.confidence)
                     for box in yolo_out.boxes if box.width > 0 and box.height > 0
                 ]
-                self.realtime_total.setText(str(yolo_out.detection.total_objects))
+                self._set_in_frame_count(str(yolo_out.detection.total_objects))
                 display_image = draw_detections_on_qimage(
                     image,
                     yolo_out.boxes,
@@ -2083,7 +2347,7 @@ class LiveInspectionPage(QWidget):
                     details=f"status=FAILED; zone={zone.value}; error={self._capture_analysis_error}",
                 )
             )
-            self.realtime_total.setText("—")
+            self._set_in_frame_count("—")
             self.vlm_panel.set_idle(message)
             self.deep_suggestion.setText(f"▲ {message}")
             self.deep_suggestion.setVisible(True)
@@ -2254,6 +2518,8 @@ class LiveInspectionPage(QWidget):
         for widget in (
             self.btn_finish,
             self.btn_discard,
+            self.btn_finish_compact,
+            self.btn_discard_compact,
             self.next_scan_field,
             self.batch_combo,
             self.btn_add_batch,
@@ -2263,6 +2529,87 @@ class LiveInspectionPage(QWidget):
         ):
             widget.setEnabled(enabled)
         self._update_buttons()
+
+    def _sync_source_bar_layout(self, *, force: bool = False) -> None:
+        has_bundle = bool(getattr(self, "_has_detector_bundle", False))
+        has_extra = self._is_sim_mode or has_bundle
+        self._extra_source_group.setVisible(has_extra)
+        cam_w = self.width() - (320 if not self._is_compact_layout else 36)
+        two_rows = has_extra and (
+            self._is_sim_mode
+            or bool(self._is_compact_layout)
+            or (0 < cam_w < 760)
+        )
+        if not force and two_rows == self._source_two_rows:
+            return
+        self._source_two_rows = two_rows
+        while self._source_grid.count():
+            self._source_grid.takeAt(0)
+        for c in range(3):
+            self._source_grid.setColumnStretch(c, 0)
+        if two_rows:
+            self._source_grid.addWidget(self._feed_group, 0, 0, Qt.AlignmentFlag.AlignLeft)
+            self._source_grid.setColumnStretch(1, 1)
+            self._source_grid.addWidget(self.overlay_toggle_check, 0, 2, Qt.AlignmentFlag.AlignRight)
+            self._source_grid.addWidget(self._extra_source_group, 1, 0, 1, 3)
+        else:
+            self._source_grid.addWidget(self._feed_group, 0, 0, Qt.AlignmentFlag.AlignLeft)
+            self._source_grid.addWidget(self._extra_source_group, 0, 1, Qt.AlignmentFlag.AlignLeft)
+            self._source_grid.setColumnStretch(1, 1)
+            self._source_grid.addWidget(self.overlay_toggle_check, 0, 2, Qt.AlignmentFlag.AlignRight)
+
+    def _apply_responsive_layout(self, *, force: bool = False) -> None:
+        win = self.window()
+        win_w = win.width() if (win is not None and win is not self and win.width() > 0) else (self.width() + 248)
+        compact = (self.width() > 0 and self.width() < 872) or (0 < win_w < 1120)
+        if not force and compact == self._is_compact_layout:
+            self._sync_source_bar_layout()
+            return
+        self._is_compact_layout = compact
+
+        self._body_grid.removeWidget(self._camera_col_widget)
+        self._body_grid.removeWidget(self._side_panel_widget)
+        if compact:
+            self._root_layout.setContentsMargins(18, 14, 18, 18)
+            self._root_layout.setSpacing(10)
+            self._body_grid.addWidget(self._camera_col_widget, 0, 0)
+            self._body_grid.addWidget(self._side_panel_widget, 1, 0)
+            self._body_grid.setColumnStretch(0, 1)
+            self._body_grid.setColumnStretch(1, 0)
+            self._side_panel_widget.setMinimumWidth(0)
+            self._side_panel_widget.setMaximumWidth(16777215)
+            self.camera_stack.setMinimumHeight(210)
+            self.sim_frame_label.setMinimumHeight(210)
+            self.nc_icon.setVisible(False)
+        else:
+            self._root_layout.setContentsMargins(24, 18, 24, 22)
+            self._root_layout.setSpacing(14)
+            self._body_grid.addWidget(self._camera_col_widget, 0, 0)
+            self._body_grid.addWidget(self._side_panel_widget, 0, 1)
+            self._body_grid.setColumnStretch(0, 1)
+            self._body_grid.setColumnStretch(1, 0)
+            self._side_panel_widget.setMinimumWidth(276)
+            self._side_panel_widget.setMaximumWidth(328)
+            self.camera_stack.setMinimumHeight(256)
+            self.sim_frame_label.setMinimumHeight(256)
+            self.nc_icon.setVisible(True)
+
+        self.compact_action_bar.setVisible(compact)
+        self.btn_finish.setVisible(not compact)
+        self.btn_discard.setVisible(not compact)
+        self.realtime_card.setVisible(not compact)
+        self.feed_source_label.setVisible(not compact)
+        has_bundle = bool(getattr(self, "_has_detector_bundle", False))
+        self.apple_preset_label.setVisible(has_bundle and not compact)
+        self.overlay_toggle_check.setText(
+            tr("live.overlay_toggle_short") if compact else tr("live.overlay_toggle")
+        )
+        self._sync_source_bar_layout(force=True)
+        self._update_session_subtitle()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 — Qt override
+        super().resizeEvent(event)
+        self._apply_responsive_layout()
 
     def _update_buttons(self) -> None:
         has_session = self._session is not None
@@ -2290,6 +2637,7 @@ class LiveInspectionPage(QWidget):
         self._imported_feed_active = False
         self._reset_frame_history()
         self.sim_controls_widget.setVisible(self._is_sim_mode)
+        self._sync_source_bar_layout(force=True)
         if self._session is not None:
             if (
                 self._is_sim_mode
@@ -2496,6 +2844,7 @@ class LiveInspectionPage(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802 — Qt override
         super().showEvent(event)
+        self._apply_responsive_layout()
         if self._session is not None:
             self._start_camera()
             QTimer.singleShot(0, self.next_scan_field.setFocus)

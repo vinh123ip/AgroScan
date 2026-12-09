@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Optional
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QColor, QFont, QImage
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -62,12 +62,31 @@ class RecordDetailWidget(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(18)
+        layout.setSpacing(14)
 
-        # 1. Session
-        self.session_card = SectionCard(tr("detail.session"))
-        self.session_grid = KeyValueGrid(columns=3)
+        # 1. Session Summary (8 core fields + expandable "More details (6) ▾")
+        self.btn_extra_session_fields = LinkButton("")
+        self.btn_extra_session_fields.clicked.connect(self._toggle_extra_session_fields)
+        self.session_card = SectionCard(
+            tr("detail.session_summary"),
+            header_right=self.btn_extra_session_fields,
+        )
+        self.session_grid = KeyValueGrid(columns=4)
         self.session_card.body.addWidget(self.session_grid)
+
+        self.extra_session_container = QWidget()
+        extra_lay = QVBoxLayout(self.extra_session_container)
+        extra_lay.setContentsMargins(0, 4, 0, 0)
+        extra_lay.setSpacing(10)
+        extra_div = QFrame()
+        extra_div.setObjectName("FormDivider")
+        extra_div.setFrameShape(QFrame.Shape.HLine)
+        self.extra_session_grid = KeyValueGrid(columns=3)
+        extra_lay.addWidget(extra_div)
+        extra_lay.addWidget(self.extra_session_grid)
+        self.extra_session_container.setVisible(False)
+        self.session_card.body.addWidget(self.extra_session_container)
+        self._extra_field_count = 6
         layout.addWidget(self.session_card)
 
         # 2. Box Version History (3.4.4.2)
@@ -78,38 +97,44 @@ class RecordDetailWidget(QWidget):
         self.version_diff_label.setVisible(False)
         self.versions_card.body.addWidget(self.version_diff_label)
         self.version_table = DataTable(["Ver", "Session ID", "Started", "AI Rec.", "Outcome", "Defects"])
-        self.version_table.setMinimumHeight(130)
+        self.version_table.setMinimumHeight(110)
         self.version_table.cellClicked.connect(self._on_version_clicked)
         self.versions_card.body.addWidget(self.version_table)
         self.versions_card.setVisible(False)
         layout.addWidget(self.versions_card)
 
-        # 3. Recommendation
+        # 3. AI Recommendation (crisp horizontal bar without redundant subtitle clutter)
         self.rec_card = SectionCard(tr("detail.ai_rec"))
         rec_row = QHBoxLayout()
+        rec_row.setSpacing(10)
         self.recommendation_badge = StatusBadge()
-        rec_row.addWidget(self.recommendation_badge)
+        rec_row.addWidget(self.recommendation_badge, 0, Qt.AlignmentFlag.AlignVCenter)
         self.simulated_label = QLabel("SIMULATED")
         self.simulated_label.setObjectName("MockBadge")
-        rec_row.addWidget(self.simulated_label)
-        rec_row.addStretch()
-        self.rec_card.body.addLayout(rec_row)
+        rec_row.addWidget(self.simulated_label, 0, Qt.AlignmentFlag.AlignVCenter)
         self.reasons_label = QLabel("")
-        self.reasons_label.setObjectName("ValueLabel")
+        self.reasons_label.setObjectName("CompactSummary")
         self.reasons_label.setWordWrap(True)
-        self.rec_card.body.addWidget(self.reasons_label)
-        self.rec_card.body.addWidget(make_hint(
-            "This is a system suggestion. The reviewer makes the final decision."
-        ))
+        self.reasons_label.setMinimumWidth(0)
+        rec_row.addWidget(self.reasons_label, 1, Qt.AlignmentFlag.AlignVCenter)
+        self.pending_signoff_label = QLabel(tr("detail.pending_signoff"))
+        self.pending_signoff_label.setObjectName("HintLabel")
+        self.pending_signoff_label.setWordWrap(True)
+        self.pending_signoff_label.setMinimumWidth(0)
+        self.pending_signoff_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        rec_row.addWidget(self.pending_signoff_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.rec_card.body.addLayout(rec_row)
         layout.addWidget(self.rec_card)
 
-        # 4. Detection
-        self.det_card = SectionCard(tr("detail.detection"))
+        # 4. Detection on Evidence Image (summary right-aligned in card header)
         self.detection_summary = QLabel("")
-        self.detection_summary.setObjectName("ValueLabel")
+        self.detection_summary.setObjectName("HintLabel")
         self.detection_summary.setWordWrap(True)
-        self.det_card.body.addWidget(self.detection_summary)
+        self.detection_summary.setMinimumWidth(0)
+        self.detection_summary.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.det_card = SectionCard(tr("detail.detection"), header_right=self.detection_summary)
         self.detection_table = DataTable(["Class", "Count", "Ratio", "Limit", "Critical"])
+        self.detection_table.setAlternatingRowColors(False)
         self.detection_table.setMinimumHeight(110)
         self.det_card.body.addWidget(self.detection_table)
         layout.addWidget(self.det_card)
@@ -195,28 +220,39 @@ class RecordDetailWidget(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        # Header bar: stays fixed while the tab content scrolls.
+        # 2-Tier Header bar: Tier 1 = Session ID + Product/Order/Date; Tier 2 = AI & Simulated badges.
         header = QFrame()
         header.setObjectName("ReviewDetailHeader")
-        header.setFixedHeight(48)
-        head_row = QHBoxLayout(header)
-        head_row.setContentsMargins(16, 0, 16, 0)
-        head_row.setSpacing(8)
+        head_col = QVBoxLayout(header)
+        head_col.setContentsMargins(18, 14, 18, 12)
+        head_col.setSpacing(8)
+
+        tier1 = QHBoxLayout()
+        tier1.setContentsMargins(0, 0, 0, 0)
+        tier1.setSpacing(10)
         self.compact_title = QLabel("")
         self.compact_title.setObjectName("CompactTitle")
-        self.compact_ai_badge = StatusBadge()
-        self.compact_sim_badge = QLabel("SIMULATED")
-        self.compact_sim_badge.setObjectName("MockBadge")
         self.compact_meta = QLabel("")
         self.compact_meta.setObjectName("CompactMeta")
         self.compact_meta.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.compact_ai_badge.setFixedHeight(24)
-        self.compact_sim_badge.setFixedHeight(22)
-        center = Qt.AlignmentFlag.AlignVCenter
-        head_row.addWidget(self.compact_title, 0, center)
-        head_row.addWidget(self.compact_ai_badge, 0, center)
-        head_row.addWidget(self.compact_sim_badge, 0, center)
-        head_row.addWidget(self.compact_meta, 1, center)
+        tier1.addWidget(self.compact_title, 0, Qt.AlignmentFlag.AlignVCenter)
+        tier1.addStretch(1)
+        tier1.addWidget(self.compact_meta, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        tier2 = QHBoxLayout()
+        tier2.setContentsMargins(0, 0, 0, 0)
+        tier2.setSpacing(8)
+        self.compact_ai_badge = StatusBadge()
+        self.compact_sim_badge = QLabel("SIMULATED")
+        self.compact_sim_badge.setObjectName("MockBadge")
+        self.compact_ai_badge.setFixedHeight(26)
+        self.compact_sim_badge.setFixedHeight(24)
+        tier2.addWidget(self.compact_ai_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        tier2.addWidget(self.compact_sim_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        tier2.addStretch(1)
+
+        head_col.addLayout(tier1)
+        head_col.addLayout(tier2)
         layout.addWidget(header)
 
         self.detail_tabs = QTabWidget()
@@ -226,31 +262,52 @@ class RecordDetailWidget(QWidget):
 
         evidence_page = QWidget()
         ev = QVBoxLayout(evidence_page)
-        ev.setContentsMargins(16, 14, 16, 14)
-        ev.setSpacing(10)
-        self.evidence_hint = QLabel(tr("evidence.click_to_view"))
-        self.evidence_hint.setObjectName("FormSectionTitle")
-        ev.addWidget(self.evidence_hint)
+        ev.setContentsMargins(18, 14, 18, 14)
+        ev.setSpacing(12)
+        self.evidence_hint = QLabel("")
+        self.evidence_hint.setVisible(False)
         self.evidence_strip.set_compact(True)
-        self.evidence_card.setVisible(False)           # title card no longer needed; strip is re-homed
-        ev.addWidget(self.evidence_strip)
+        self.evidence_card.setVisible(False)
+
+        ev_top_row = QHBoxLayout()
+        ev_top_row.setContentsMargins(0, 0, 0, 0)
+        ev_top_row.setSpacing(16)
+        ev_top_row.addWidget(self.evidence_strip, 0, Qt.AlignmentFlag.AlignTop)
+
+        ev_info_col = QVBoxLayout()
+        ev_info_col.setContentsMargins(0, 4, 0, 0)
+        ev_info_col.setSpacing(8)
         self.compact_summary = QLabel("")
         self.compact_summary.setObjectName("CompactSummary")
-        ev.addWidget(self.compact_summary)
+        self.compact_summary.setWordWrap(True)
+        ev_info_col.addWidget(self.compact_summary)
+
         self.btn_more_details = LinkButton(tr("detail.more_details"))
         self.btn_more_details.clicked.connect(self._toggle_more_details)
-        ev.addWidget(self.btn_more_details, 0, Qt.AlignmentFlag.AlignLeft)
+        ev_info_col.addWidget(self.btn_more_details, 0, Qt.AlignmentFlag.AlignLeft)
+
+        self.btn_inspect_evidence = QPushButton(tr("detail.inspect_evidence"))
+        self.btn_inspect_evidence.setObjectName("SecondaryButton")
+        self.btn_inspect_evidence.setFixedHeight(36)
+        self.btn_inspect_evidence.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_inspect_evidence.clicked.connect(self._on_inspect_evidence_clicked)
+        ev_info_col.addWidget(self.btn_inspect_evidence, 0, Qt.AlignmentFlag.AlignLeft)
+        ev_info_col.addStretch(1)
+
+        ev_top_row.addLayout(ev_info_col, 1)
+        ev.addLayout(ev_top_row)
+
         self.more_container = QWidget()
         more = QVBoxLayout(self.more_container)
-        more.setContentsMargins(0, 4, 0, 0)
-        more.setSpacing(14)
+        more.setContentsMargins(0, 6, 0, 0)
+        more.setSpacing(12)
         for card in (self.session_card, self.versions_card, self.rec_card,
                      self.det_card, self.deep_card, self.review_card):
             more.addWidget(card)
         self.more_container.setVisible(False)
         ev.addWidget(self.more_container)
         ev.addStretch(1)
-        self.detail_tabs.addTab(self._scroll_page(evidence_page), tr("detail.tab_evidence"))
+        self.detail_tabs.addTab(self._scroll_page(evidence_page), tr("detail.tab_evidence").replace("&", "&&"))
 
         audit_page = QWidget()
         au = QVBoxLayout(audit_page)
@@ -259,7 +316,7 @@ class RecordDetailWidget(QWidget):
         au.addWidget(self.audit_card)
         au.addWidget(self.notes_card)
         au.addStretch(1)
-        self.detail_tabs.addTab(self._scroll_page(audit_page), tr("detail.tab_audit"))
+        self.detail_tabs.addTab(self._scroll_page(audit_page), tr("detail.tab_audit").replace("&", "&&"))
         layout.addWidget(self.detail_tabs, 1)
 
     @staticmethod
@@ -272,6 +329,21 @@ class RecordDetailWidget(QWidget):
         scroll.setWidget(inner)
         return scroll
 
+    def _toggle_extra_session_fields(self) -> None:
+        show = not self.extra_session_container.isVisible()
+        self.extra_session_container.setVisible(show)
+        self._sync_extra_fields_btn_text()
+
+    def _sync_extra_fields_btn_text(self) -> None:
+        if self.extra_session_container.isVisible():
+            self.btn_extra_session_fields.setText(tr("detail.fewer_fields"))
+        else:
+            self.btn_extra_session_fields.setText(tr("detail.more_fields", n=self._extra_field_count))
+
+    def _on_inspect_evidence_clicked(self) -> None:
+        if self.evidence_strip.thumbnail_count > 0:
+            self.evidence_strip.open_viewer(0)
+
     def _toggle_more_details(self) -> None:
         show = not self.more_container.isVisible()
         self.more_container.setVisible(show)
@@ -283,9 +355,9 @@ class RecordDetailWidget(QWidget):
         self.compact_title.setText(session.session_id)
         self.compact_ai_badge.set_value(assessment.recommendation, f"AI: {assessment.recommendation.value}")
         self.compact_sim_badge.setVisible(assessment.is_simulated)
+        date_short = session.started_at.strftime("%d %b %H:%M")
         self.compact_meta.setText(
-            f"{session.product.name} · {session.order.lot_code or session.order.order_code} · "
-            f"{fmt_datetime(session.started_at)}"
+            f"{session.product.name} · {session.order.order_code} · {date_short}"
         )
         detection = record.detection
         total = detection.total_objects
@@ -308,7 +380,7 @@ class RecordDetailWidget(QWidget):
 
     def retranslate_ui(self, _lang: str = "") -> None:
         mapping = (
-            (self.session_card, "detail.session"),
+            (self.session_card, "detail.session_summary"),
             (self.versions_card, "detail.versions"),
             (self.rec_card, "detail.ai_rec"),
             (self.det_card, "detail.detection"),
@@ -322,16 +394,18 @@ class RecordDetailWidget(QWidget):
             lbl = card.findChild(QLabel, "FormSectionTitle")
             if lbl is not None:
                 lbl.setText(tr(key).upper())
+        self.pending_signoff_label.setText(tr("detail.pending_signoff"))
+        self._sync_extra_fields_btn_text()
         self.audit_filter.setPlaceholderText(tr("detail.audit_filter"))
         self.note_input.setPlaceholderText(tr("detail.notes_placeholder"))
         self.btn_add_note.setText(tr("detail.notes_add"))
         if self._compact:
-            self.evidence_hint.setText(tr("evidence.click_to_view"))
+            self.btn_inspect_evidence.setText(tr("detail.inspect_evidence"))
             self.btn_more_details.setText(
                 tr("detail.fewer_details" if self.more_container.isVisible() else "detail.more_details")
             )
-            self.detail_tabs.setTabText(0, tr("detail.tab_evidence"))
-            self.detail_tabs.setTabText(1, tr("detail.tab_audit"))
+            self.detail_tabs.setTabText(0, tr("detail.tab_evidence").replace("&", "&&"))
+            self.detail_tabs.setTabText(1, tr("detail.tab_audit").replace("&", "&&"))
         if self._record is not None:
             self.set_record(self._record, self._images, self._versions)
 
@@ -347,18 +421,33 @@ class RecordDetailWidget(QWidget):
 
         session = record.session
         cov = record.coverage
-        ver_text = f"v{record.version} of {len(self._versions)}" if self._versions else f"v{record.version}"
+        ver_text = f"v{record.version} of {len(self._versions)}" if len(self._versions) > 1 else f"v{record.version}"
+
+        status_pill = StatusBadge(session.status)
+        status_pill.setText(fmt_status(session.status.value))
+
+        cov_text = (
+            f"✓ Recorded ({cov.covered_required}/{len(cov.required_zones)})"
+            if record.whole_box_confirmed or cov.is_complete
+            else f"{cov.covered_required}/{len(cov.required_zones)} views"
+        )
+        cov_lbl = QLabel(cov_text)
+        cov_lbl.setObjectName("ValueLabel")
+        if record.whole_box_confirmed or cov.is_complete:
+            cov_lbl.setStyleSheet("color: #15803D; font-weight: 700;")
+
         self.session_grid.set_items([
-            ("Session",   session.session_id),
-            ("Box",       f"{session.box_code.text}  ({ver_text})"),
-            ("Status",    fmt_status(session.status.value)),
-            ("Product",   session.product.name),
-            ("Supplier",  session.order.supplier),
-            ("Inspector", session.inspector),
-            ("Station",   session.station),
-            ("Started",   fmt_datetime(session.started_at)),
-            ("Whole-box confirmation", "Recorded" if record.whole_box_confirmed else "Not recorded"),
-            ("Tagged views", f"{cov.covered_required}/{len(cov.required_zones)}"),
+            ("Session",            session.session_id),
+            ("Box",                f"{session.box_code.text} ({ver_text})"),
+            ("Status",             status_pill),
+            ("Started",            fmt_datetime(session.started_at)),
+            ("Product",            session.product.name),
+            ("Supplier",           session.order.supplier),
+            ("Inspector",          f"{session.inspector} · {session.station}"),
+            ("Whole-Box Coverage", cov_lbl),
+        ])
+
+        extra_items = [
             ("Lot", session.order.lot_code or session.order.order_code),
             ("Signed lot decision", f"v{session.order.decision_version} · {session.order.lot_outcome}"
              if session.order.lot_outcome else "None recorded"),
@@ -366,7 +455,10 @@ class RecordDetailWidget(QWidget):
             ("Sampling recommendation", session.order.sampling_recommendation or "—"),
             ("Override reason", session.order.override_reason or "—"),
             (tr("detail.manual_fallback"), record.manual_fallback_reason or "—"),
-        ])
+        ]
+        self._extra_field_count = len(extra_items)
+        self.extra_session_grid.set_items(extra_items)
+        self._sync_extra_fields_btn_text()
 
         # Box Version History & Diff (3.4.4.2)
         show_versions = len(self._versions) > 1
@@ -406,7 +498,8 @@ class RecordDetailWidget(QWidget):
         assessment = record.assessment
         self.recommendation_badge.set_value(assessment.recommendation)
         self.simulated_label.setVisible(assessment.is_simulated)
-        self.reasons_label.setText("\n".join(f"•  {r}" for r in assessment.reasons))
+        self.reasons_label.setText("  ·  ".join(assessment.reasons) if assessment.reasons else "")
+        self.pending_signoff_label.setVisible(record.review is None)
 
         detection = record.detection
         active_batches = [b for b in record.batches if b.total_images > 0]
@@ -423,30 +516,56 @@ class RecordDetailWidget(QWidget):
         )
         criteria = {c.defect_class: c for c in session.product.criteria}
         rows = []
+        exceeded_rows: set[int] = set()
         seen_classes: set[str] = set()
         for cls, count in detection.class_counts.items():
             seen_classes.add(cls)
             criterion = criteria.get(cls)
+            ratio_val = detection.ratio(cls)
+            if criterion is not None:
+                limit_txt = "≤ 0%" if criterion.is_critical else f"≤ {fmt_percent(criterion.max_ratio)}"
+                crit_txt = "Yes" if criterion.is_critical else "No"
+                is_exceeded = (count > 0) if criterion.is_critical else (ratio_val > criterion.max_ratio)
+                if is_exceeded:
+                    exceeded_rows.add(len(rows))
+            else:
+                limit_txt = "—"
+                crit_txt = "No"
             rows.append([
                 cls.replace("_", " ").capitalize(),
                 str(count),
-                fmt_percent(detection.ratio(cls)),
-                fmt_percent(criterion.max_ratio) if criterion and not criterion.is_critical else ("0.0%" if criterion else "—"),
-                "Yes" if criterion and criterion.is_critical else "—",
+                fmt_percent(ratio_val),
+                limit_txt,
+                crit_txt,
             ])
         for rule_code, criterion in criteria.items():
             if rule_code in seen_classes:
                 continue
             measured_ratio = assessment.defect_ratios.get(rule_code, 0.0)
             est_count = round(measured_ratio * detection.total_objects)
+            is_exceeded = (est_count > 0) if criterion.is_critical else (measured_ratio > criterion.max_ratio)
+            if is_exceeded:
+                exceeded_rows.add(len(rows))
             rows.append([
                 f"Rule: {rule_code}",
                 str(est_count),
                 fmt_percent(measured_ratio),
-                "0.0% (Exclusion)" if criterion.is_critical else fmt_percent(criterion.max_ratio),
+                "≤ 0%" if criterion.is_critical else f"≤ {fmt_percent(criterion.max_ratio)}",
                 "Yes" if criterion.is_critical else "No",
             ])
         self.detection_table.set_rows(rows)
+        bold_font = QFont("Inter", 10, QFont.Weight.Bold)
+        red_color = QColor("#B91C1C")
+        for r_idx in range(self.detection_table.rowCount()):
+            cls_item = self.detection_table.item(r_idx, 0)
+            if cls_item is not None:
+                cls_item.setFont(bold_font)
+            if r_idx in exceeded_rows:
+                for col_i in (0, 2):
+                    it = self.detection_table.item(r_idx, col_i)
+                    if it is not None:
+                        it.setForeground(red_color)
+                        it.setFont(bold_font)
         self.detection_table.fit_height_to_rows(min_height=110, max_height=260)
 
         self.deep_card.setVisible(record.deep_analysis is not None)
@@ -544,3 +663,16 @@ class RecordDetailWidget(QWidget):
             return
         self.note_input.clear()
         self.note_added.emit(self._record.session_id, text)
+
+    def set_narrow_mode(self, narrow: bool) -> None:
+        if not self._compact:
+            self.session_grid.set_columns(2 if narrow else 4)
+            self.extra_session_grid.set_columns(2 if narrow else 3)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        win = self.window()
+        ref_w = win.width() if win is not None and win is not self else self.width()
+        if ref_w > 0 and not self._compact:
+            narrow = ref_w < 1040 or (0 < self.width() < 680)
+            self.set_narrow_mode(narrow)

@@ -1,12 +1,10 @@
-"""Reusable stat card widget for dashboard-style metric displays."""
+"""Reusable stat card widget for dashboard and reports metric displays."""
 
 from typing import Optional
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QFrame,
-    QGraphicsDropShadowEffect,
     QLabel,
     QVBoxLayout,
     QWidget,
@@ -14,10 +12,7 @@ from PySide6.QtWidgets import (
 
 
 class StatCardWidget(QFrame):
-    """Thẻ thống kê hiển thị tiêu đề, giá trị và ghi chú với hiệu ứng đổ bóng.
-
-    Dùng chung ở DashboardPage và bất kỳ trang nào cần hiển thị metric dạng card.
-    """
+    """Clean metric card showing uppercase title, bold value (with optional semantic tone), and sub-note."""
 
     def __init__(
         self,
@@ -25,21 +20,19 @@ class StatCardWidget(QFrame):
         value: str,
         note: str,
         parent: Optional[QWidget] = None,
+        *,
+        tone: str = "",
+        note_tone: str = "",
     ) -> None:
         super().__init__(parent)
         self.setObjectName("StatCard")
         self.setMinimumWidth(0)
-        self._init_ui(title, value, note)
+        self._init_ui(title, value, note, tone=tone, note_tone=note_tone)
 
-    # ------------------------------------------------------------------
-    # Private init helpers
-    # ------------------------------------------------------------------
-
-    def _init_ui(self, title: str, value: str, note: str) -> None:
-        """Khởi tạo layout và các label bên trong thẻ."""
+    def _init_ui(self, title: str, value: str, note: str, *, tone: str = "", note_tone: str = "") -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 18, 20, 18)
-        layout.setSpacing(8)
+        layout.setContentsMargins(18, 14, 18, 14)
+        layout.setSpacing(4)
 
         title_label = QLabel(title)
         title_label.setObjectName("CardTitle")
@@ -48,10 +41,14 @@ class StatCardWidget(QFrame):
 
         value_label = QLabel(value)
         value_label.setObjectName("CardValue")
+        if tone:
+            value_label.setProperty("tone", tone)
         value_label.setAlignment(Qt.AlignmentFlag.AlignLeft)
 
         note_label = QLabel(note)
         note_label.setObjectName("CardNote")
+        if note_tone:
+            note_label.setProperty("tone", note_tone)
         note_label.setAlignment(Qt.AlignmentFlag.AlignLeft)
         note_label.setWordWrap(True)
 

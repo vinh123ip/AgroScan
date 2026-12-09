@@ -1,20 +1,128 @@
 from typing import Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
+    QDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
 
+def make_info_icon(size: int = 18, color_hex: str = "#64748B") -> QIcon:
+    pix = QPixmap(size * 2, size * 2)
+    pix.fill(Qt.GlobalColor.transparent)
+    pix.setDevicePixelRatio(2.0)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor(color_hex), 1.4, Qt.PenStyle.SolidLine)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    rect = QRectF(1.5, 1.5, size - 3.0, size - 3.0)
+    painter.drawEllipse(rect)
+    font = QFont("Inter")
+    font.setPixelSize(max(9, int(size * 0.62)))
+    font.setWeight(QFont.Weight.Bold)
+    painter.setFont(font)
+    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "i")
+    painter.end()
+    return QIcon(pix)
+
+
+class _InfoPopover(QDialog):
+    """Frameless auto-wrapping popup card for ⓘ contextual field guidance (never clips text)."""
+
+    def __init__(self, title: str, body_text: str, parent: Optional[QWidget] = None) -> None:
+        super().__init__(
+            parent,
+            Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint,
+        )
+        self.setObjectName("InfoPopoverCard")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+        self.setMinimumWidth(340)
+        self.setMaximumWidth(440)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 14, 16, 14)
+        outer.setSpacing(8)
+
+        if title:
+            t_lbl = QLabel(title)
+            t_lbl.setObjectName("InfoPopoverTitle")
+            t_lbl.setWordWrap(True)
+            outer.addWidget(t_lbl)
+
+        b_lbl = QLabel(body_text)
+        b_lbl.setObjectName("InfoPopoverBody")
+        b_lbl.setWordWrap(True)
+        b_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        outer.addWidget(b_lbl)
+
+
+class InfoBadge(QPushButton):
+    """Subtle ⓘ contextual help button next to labels/headers (progressive disclosure)."""
+
+    def __init__(
+        self,
+        help_text: str,
+        *,
+        title: str = "",
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._title = title
+        self._help_text = help_text
+        self.setObjectName("InfoIconButton")
+        self.setFlat(True)
+        self.setFixedSize(20, 20)
+        self.setIcon(make_info_icon(16, "#64748B"))
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setToolTip(help_text)
+        self.clicked.connect(self._show_popover)
+
+    def set_help_text(self, help_text: str, title: Optional[str] = None) -> None:
+        self._help_text = help_text
+        if title is not None:
+            self._title = title
+        self.setToolTip(help_text)
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self.setIcon(make_info_icon(16, "#2563EB"))
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self.setIcon(make_info_icon(16, "#64748B"))
+        super().leaveEvent(event)
+
+    def _show_popover(self) -> None:
+        if not self._help_text:
+            return
+        pop = _InfoPopover(self._title, self._help_text, self.window())
+        pop.adjustSize()
+        pos = self.mapToGlobal(QPoint(0, self.height() + 6))
+        screen = self.screen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            if pos.x() + pop.width() > avail.right() - 12:
+                pos.setX(max(avail.left() + 12, avail.right() - pop.width() - 12))
+            if pos.y() + pop.height() > avail.bottom() - 12:
+                pos.setY(max(avail.top() + 12, self.mapToGlobal(QPoint(0, -pop.height() - 6)).y()))
+        pop.move(pos)
+        pop.exec()
+        pop.deleteLater()
+
+
 class ScrollPage(QWidget):
-    """Trang có vùng cuộn; nội dung thêm vào ``self.body``."""
+    """Trang có vùng cuộn dọc mượt, không cuộn ngang; nội dung thêm vào ``self.body``."""
 
     def __init__(self, object_name: str, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -27,7 +135,7 @@ class ScrollPage(QWidget):
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.scroll.setObjectName("PageScrollArea")
 
@@ -35,20 +143,20 @@ class ScrollPage(QWidget):
         self.scroll_content.setObjectName("ScrollContent")
         self.scroll_content.setMinimumWidth(0)
         self.body = QVBoxLayout(self.scroll_content)
-        self.body.setContentsMargins(36, 30, 36, 36)
-        self.body.setSpacing(20)
+        self.body.setContentsMargins(28, 20, 28, 24)
+        self.body.setSpacing(16)
 
         self.scroll.setWidget(self.scroll_content)
         root.addWidget(self.scroll)
 
     def _sync_responsive_margins(self) -> None:
         vw = self.scroll.viewport().width()
-        if vw < 900:
-            self.body.setContentsMargins(20, 22, 20, 28)
-            self.body.setSpacing(16)
+        if vw < 860:
+            self.body.setContentsMargins(18, 16, 18, 20)
+            self.body.setSpacing(14)
         else:
-            self.body.setContentsMargins(36, 30, 36, 36)
-            self.body.setSpacing(20)
+            self.body.setContentsMargins(28, 20, 28, 24)
+            self.body.setSpacing(16)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 — Qt override
         super().resizeEvent(event)
@@ -60,57 +168,106 @@ class ScrollPage(QWidget):
 
 
 class PageHeader(QWidget):
-    """Tiêu đề + phụ đề trang, kèm nhãn MOCK DATA khi dữ liệu là giả lập."""
+    """Tiêu đề trang tối giản (Zero Clutter): tự ẩn subtitle rỗng và hỗ trợ nút hành động góc phải."""
 
     def __init__(
         self,
         title: str,
-        subtitle: str,
+        subtitle: str = "",
         is_mock: bool = False,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self.setMinimumWidth(0)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        self._root = QVBoxLayout(self)
+        self._root.setContentsMargins(0, 0, 0, 0)
+        self._root.setSpacing(4 if subtitle.strip() else 0)
 
-        title_row = QHBoxLayout()
-        title_row.setSpacing(16)
-        title_label = QLabel(title)
-        title_label.setObjectName("PageTitle")
-        title_label.setWordWrap(True)
-        title_row.addWidget(title_label)
+        self.title_row = QHBoxLayout()
+        self.title_row.setContentsMargins(0, 0, 0, 0)
+        self.title_row.setSpacing(12)
+
+        self.title_label = QLabel(title)
+        self.title_label.setObjectName("PageTitle")
+        self.title_label.setWordWrap(True)
+        self.title_label.setMinimumWidth(0)
+        self.title_row.addWidget(self.title_label)
+
+        self.subtitle_label = QLabel(subtitle)
+        self.subtitle_label.setObjectName("PageSubtitle")
+        self.subtitle_label.setWordWrap(True)
+        self.subtitle_label.setVisible(bool(subtitle.strip()))
+
         if is_mock:
-            badge = QLabel("MOCK ")
+            badge = QLabel("DEMO")
             badge.setObjectName("MockBadge")
-            badge.setToolTip("Data on this page is simulated until the database is connected.")
-            title_row.addWidget(badge, alignment=Qt.AlignmentFlag.AlignVCenter)
-        title_row.addStretch()
+            badge.setToolTip("Simulated demo dataset active on this workstation.")
+            self.title_row.addWidget(badge, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        subtitle_label = QLabel(subtitle)
-        subtitle_label.setObjectName("PageSubtitle")
-        subtitle_label.setWordWrap(True)
+        self.title_row.addStretch(1)
 
-        layout.addLayout(title_row)
-        layout.addWidget(subtitle_label)
+        self.actions_layout = QHBoxLayout()
+        self.actions_layout.setContentsMargins(0, 0, 0, 0)
+        self.actions_layout.setSpacing(10)
+        self.title_row.addLayout(self.actions_layout)
+
+        self._root.addLayout(self.title_row)
+        self._root.addWidget(self.subtitle_label)
+
+    def add_action_widget(self, widget: QWidget) -> None:
+        self.actions_layout.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def set_text(self, title: str, subtitle: str = "") -> None:
+        self.title_label.setText(title)
+        self.subtitle_label.setText(subtitle)
+        has_sub = bool(subtitle.strip())
+        self.subtitle_label.setVisible(has_sub)
+        self._root.setSpacing(4 if has_sub else 0)
 
 
 class SectionCard(QFrame):
-    """Thẻ nội dung có tiêu đề nhỏ; nội dung thêm vào ``self.body``."""
+    """Thẻ nội dung có tiêu đề nhỏ (tùy chọn kèm icon ⓘ hoặc widget góc phải); nội dung thêm vào ``self.body``."""
 
-    def __init__(self, title: str = "", parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        title: str = "",
+        parent: Optional[QWidget] = None,
+        *,
+        info_tooltip: str = "",
+        header_right: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("FormCard")
         self.setMinimumWidth(0)
         self.body = QVBoxLayout(self)
-        self.body.setContentsMargins(24, 20, 24, 20)
-        self.body.setSpacing(14)
-        if title:
-            title_label = QLabel(title.upper())
-            title_label.setObjectName("FormSectionTitle")
-            title_label.setWordWrap(True)
-            self.body.addWidget(title_label)
+        self.body.setContentsMargins(20, 16, 20, 16)
+        self.body.setSpacing(12)
+        self.title_label: Optional[QLabel] = None
+        self.info_badge: Optional[InfoBadge] = None
+        self.header_row: Optional[QHBoxLayout] = None
+
+        if title or info_tooltip or header_right is not None:
+            h_row = QHBoxLayout()
+            h_row.setContentsMargins(0, 0, 0, 0)
+            h_row.setSpacing(6)
+            if title:
+                title_label = QLabel(title.upper())
+                title_label.setObjectName("FormSectionTitle")
+                title_label.setWordWrap(True)
+                title_label.setMinimumWidth(0)
+                h_row.addWidget(title_label)
+                self.title_label = title_label
+            if info_tooltip:
+                info = InfoBadge(info_tooltip, title=title)
+                h_row.addWidget(info, 0, Qt.AlignmentFlag.AlignVCenter)
+                self.info_badge = info
+            if header_right is not None:
+                h_row.addStretch(1)
+                h_row.addWidget(header_right, 0, Qt.AlignmentFlag.AlignVCenter)
+            elif info_tooltip:
+                h_row.addStretch(1)
+            self.header_row = h_row
+            self.body.addLayout(h_row)
 
 
 class LinkButton(QPushButton):
@@ -137,43 +294,69 @@ class LinkButton(QPushButton):
 
 
 class KeyValueGrid(QWidget):
-    """Lưới nhãn–giá trị chỉ đọc, ví dụ thông tin đơn hàng."""
+    """Lưới nhãn–giá trị chỉ đọc, hỗ trợ truyền QWidget trực tiếp làm giá trị (ví dụ StatusBadge)."""
 
     def __init__(self, columns: int = 2, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setMinimumWidth(0)
         self._columns = max(1, columns)
+        self._last_items: Optional[list[tuple[str, object]]] = None
         self._grid = QGridLayout(self)
         self._grid.setContentsMargins(0, 0, 0, 0)
-        self._grid.setHorizontalSpacing(24)
-        self._grid.setVerticalSpacing(14)
+        self._grid.setHorizontalSpacing(22)
+        self._grid.setVerticalSpacing(12)
         for col in range(self._columns):
             self._grid.setColumnStretch(col, 1)
 
-    def set_items(self, items: list[tuple[str, str]]) -> None:
+    def set_columns(self, columns: int) -> None:
+        cols = max(1, columns)
+        if cols == self._columns:
+            return
+        for col in range(self._columns):
+            self._grid.setColumnStretch(col, 0)
+        self._columns = cols
+        if self._last_items is not None:
+            self.set_items(self._last_items, _preserve_widgets=True)
+
+    def set_items(self, items: list[tuple[str, object]], *, _preserve_widgets: bool = False) -> None:
+        self._last_items = list(items)
+        kept_widgets = {val for _, val in items if isinstance(val, QWidget)} if _preserve_widgets else set()
         while self._grid.count():
-            widget = self._grid.takeAt(0).widget()
-            if widget:
-                widget.hide()  # Prevent ghost overlap before deletion
-                widget.deleteLater()
+            cell = self._grid.takeAt(0).widget()
+            if cell:
+                if kept_widgets:
+                    for w in kept_widgets:
+                        if w.parent() is cell:
+                            w.setParent(self)
+                cell.hide()
+                cell.deleteLater()
         for col in range(self._columns):
             self._grid.setColumnStretch(col, 1)
         for i, (key, value) in enumerate(items):
             row, col = divmod(i, self._columns)
-            cell = QWidget()
+            cell = QWidget(self)
             cell.setMinimumWidth(0)
             cell_layout = QVBoxLayout(cell)
             cell_layout.setContentsMargins(0, 0, 0, 0)
             cell_layout.setSpacing(4)
-            key_label = QLabel(key.upper())
+            key_label = QLabel(key.upper(), cell)
             key_label.setObjectName("KeyLabel")
             key_label.setWordWrap(True)
-            value_label = QLabel(value or "—")
-            value_label.setObjectName("ValueLabel")
-            value_label.setWordWrap(True)
-            value_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            key_label.setMinimumWidth(0)
             cell_layout.addWidget(key_label)
-            cell_layout.addWidget(value_label)
+            if isinstance(value, QWidget):
+                value.setParent(cell)
+                cell_layout.addWidget(value, 0, Qt.AlignmentFlag.AlignLeft)
+                if _preserve_widgets:
+                    value.setVisible(True)
+            else:
+                text_val = str(value) if value not in (None, "") else "—"
+                value_label = QLabel(text_val, cell)
+                value_label.setObjectName("ValueLabel")
+                value_label.setWordWrap(True)
+                value_label.setMinimumWidth(0)
+                value_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                cell_layout.addWidget(value_label)
             self._grid.addWidget(cell, row, col)
 
 

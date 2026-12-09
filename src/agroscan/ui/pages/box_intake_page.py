@@ -19,10 +19,11 @@ import unicodedata
 from typing import Optional
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QKeyEvent, QMouseEvent, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeyEvent, QMouseEvent, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -466,7 +467,6 @@ class _BoxRowWidget(QFrame):
 
         status_wrap = _ClickableHeader()
         status_wrap.setCursor(Qt.CursorShape.PointingHandCursor)
-        status_wrap.setMinimumWidth(0)
         st_layout = QHBoxLayout(status_wrap)
         st_layout.setContentsMargins(0, 0, 0, 0)
         pill = QLabel(tr(f"intake.box_status.{state_key}"))
@@ -478,26 +478,38 @@ class _BoxRowWidget(QFrame):
         top_row.addWidget(status_wrap, 3)
 
         action_holder = QWidget()
-        action_holder.setMinimumWidth(0)
         act_layout = QHBoxLayout(action_holder)
         act_layout.setContentsMargins(0, 0, 0, 0)
         act_layout.addStretch()
+
+        def _lock_primary_btn_width(btn: QPushButton) -> None:
+            f = QFont("Inter")
+            f.setPixelSize(13)
+            f.setWeight(QFont.Weight.Bold)
+            text_w = QFontMetrics(f).horizontalAdvance(btn.text())
+            btn.setMinimumWidth(text_w + 42)
+
+        has_action_btn = False
         if state_key == "in_progress" and is_active_session:
             btn_resume = QPushButton(tr("intake.resume_btn"))
             btn_resume.setObjectName("PrimaryButton")
             btn_resume.setFixedHeight(38)
+            _lock_primary_btn_width(btn_resume)
             btn_resume.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_resume.clicked.connect(self.resume_requested)
             act_layout.addWidget(btn_resume)
+            has_action_btn = True
         elif can_start and (expanded or is_scanned):
             # Manual button to transition into Camera Feed (LiveInspectionPage)
             btn_start_top = QPushButton(tr("intake.start_btn"))
             btn_start_top.setObjectName("PrimaryButton")
             btn_start_top.setFixedHeight(38)
+            _lock_primary_btn_width(btn_start_top)
             btn_start_top.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_start_top.clicked.connect(lambda: self.start_requested.emit(box_code))
             act_layout.addWidget(btn_start_top)
-        top_row.addWidget(action_holder, 3)
+            has_action_btn = True
+        top_row.addWidget(action_holder, 0 if has_action_btn else 3)
         outer.addLayout(top_row)
 
         # Expanded sub-strip
@@ -576,16 +588,21 @@ class BoxIntakePage(ScrollPage):
         self._last_hw_scan_ts: float = 0.0
         self._starting_session: bool = False
         self._setting_order_text: bool = False
+        self._search_two_rows: Optional[bool] = None
         self.suppressed_scan_bounces: int = 0
         self.last_error_code: Optional[str] = None
 
         self._init_ui()
+        self._sync_search_layout(force=True)
         self._suggest_popup = _OrderSuggestPopup(self.order_code_field)
         self._suggest_popup.order_selected.connect(self._on_head_smart_picked)
         self.order_code_field.installEventFilter(self)
 
         self._connect_signals()
         language_manager().language_changed.connect(self.retranslate_ui)
+        from agroscan.ui.theme import theme_manager
+        theme_manager().theme_changed.connect(self._sync_theme_icons)
+        self._sync_theme_icons(theme_manager().theme)
         self.reset_form()
 
     # ------------------------------------------------------------------
@@ -631,57 +648,74 @@ class BoxIntakePage(ScrollPage):
         self.body.addLayout(top_header)
 
         # 1. Order Code Search Card (+ Head Smart + Quick QR Scan + QR Demo in --demo mode)
+        # Responsive: 1 spacious row when wide, 2 clean rows when compact (< 820px viewport / 960x640)
         self.search_card = QFrame()
         self.search_card.setObjectName("FormCard")
         self.search_card.setMinimumWidth(0)
-        search_row = QHBoxLayout(self.search_card)
-        search_row.setContentsMargins(16, 14, 16, 14)
-        search_row.setSpacing(10)
+        self._search_grid = QGridLayout(self.search_card)
+        self._search_grid.setContentsMargins(18, 14, 18, 14)
+        self._search_grid.setHorizontalSpacing(10)
+        self._search_grid.setVerticalSpacing(10)
+
+        self._search_input_group = QWidget()
+        self._search_input_group.setMinimumWidth(0)
+        in_row = QHBoxLayout(self._search_input_group)
+        in_row.setContentsMargins(0, 0, 0, 0)
+        in_row.setSpacing(10)
 
         self.search_icon_label = QLabel()
         self.search_icon_label.setFixedSize(22, 22)
         self.search_icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.search_icon_label.setPixmap(_make_search_pixmap(20, "#334155"))
-        search_row.addWidget(self.search_icon_label)
-
-        sep1 = QFrame()
-        sep1.setObjectName("IntakeVertSep")
-        sep1.setFixedHeight(24)
-        search_row.addWidget(sep1)
+        self.search_icon_label.setPixmap(_make_search_pixmap(20, "#0F172A"))
+        in_row.addWidget(self.search_icon_label)
 
         self.order_code_label = QLabel(tr("intake.order_code_label"))
         self.order_code_label.setObjectName("IntakeSearchLabel")
-        search_row.addWidget(self.order_code_label)
+        in_row.addWidget(self.order_code_label)
 
         self.order_code_field = QLineEdit()
         self.order_code_field.setObjectName("FormField")
         self.order_code_field.setMinimumWidth(0)
+        self.order_code_field.setFixedHeight(40)
         self.order_code_field.setPlaceholderText(tr("intake.order_placeholder"))
         self.order_code_field.setClearButtonEnabled(True)
-        search_row.addWidget(self.order_code_field, 1)
+        in_row.addWidget(self.order_code_field, 1)
 
         self.btn_find_order = QPushButton(tr("intake.find_order_btn"))
         self.btn_find_order.setObjectName("PrimaryButton")
-        self.btn_find_order.setFixedHeight(42)
-        self.btn_find_order.setMinimumWidth(88)
+        self.btn_find_order.setFixedHeight(40)
+        self.btn_find_order.setMinimumWidth(104)
         self.btn_find_order.setCursor(Qt.CursorShape.PointingHandCursor)
-        search_row.addWidget(self.btn_find_order)
+        in_row.addWidget(self.btn_find_order)
+
+        self._search_qr_group = QWidget()
+        self._search_qr_group.setMinimumWidth(0)
+        qr_btns_row = QHBoxLayout(self._search_qr_group)
+        qr_btns_row.setContentsMargins(0, 0, 0, 0)
+        qr_btns_row.setSpacing(10)
+        self._qr_group_stretch_holder = QWidget()
+        qr_btns_row.addStretch(1)
 
         self.btn_qr_scan = QPushButton(tr("intake.qr_scan_btn"))
         self.btn_qr_scan.setObjectName("SecondaryButton")
         self.btn_qr_scan.setIcon(QIcon(_make_qr_pixmap(18, "#1E3A8A")))
-        self.btn_qr_scan.setFixedHeight(42)
-        self.btn_qr_scan.setMinimumWidth(92)
+        self.btn_qr_scan.setFixedHeight(40)
+        self.btn_qr_scan.setMinimumWidth(108)
         self.btn_qr_scan.setCursor(Qt.CursorShape.PointingHandCursor)
-        search_row.addWidget(self.btn_qr_scan)
+        qr_btns_row.addWidget(self.btn_qr_scan)
 
         self.btn_qr_preview = QPushButton(tr("intake.qr_demo_btn"))
         self.btn_qr_preview.setObjectName("SecondaryButton")
-        self.btn_qr_preview.setFixedHeight(42)
-        self.btn_qr_preview.setMinimumWidth(90)
+        self.btn_qr_preview.setFixedHeight(40)
+        self.btn_qr_preview.setMinimumWidth(104)
         self.btn_qr_preview.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_qr_preview.setVisible(self._is_demo)
-        search_row.addWidget(self.btn_qr_preview)
+        qr_btns_row.addWidget(self.btn_qr_preview)
+
+        self._search_grid.addWidget(self._search_input_group, 0, 0)
+        self._search_grid.addWidget(self._search_qr_group, 0, 1)
+        self._search_grid.setColumnStretch(0, 1)
+        self._search_grid.setColumnStretch(1, 0)
 
         self.body.addWidget(self.search_card)
 
@@ -712,6 +746,7 @@ class BoxIntakePage(ScrollPage):
         cb_layout.setContentsMargins(0, 0, 0, 0)
         cb_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         cube_icon = QLabel()
+        self._order_cube_icon = cube_icon
         cube_icon.setPixmap(_make_cube_pixmap(28, "#1D4ED8"))
         cube_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         cb_layout.addWidget(cube_icon)
@@ -729,19 +764,18 @@ class BoxIntakePage(ScrollPage):
         title_stack.addWidget(self.order_sub_label)
         header_row.addLayout(title_stack, 1)
 
+        right_meta_stack = QVBoxLayout()
+        right_meta_stack.setSpacing(2)
         self.order_lot_summary_label = QLabel("")
         self.order_lot_summary_label.setObjectName("OrderLotSummary")
-        header_row.addWidget(self.order_lot_summary_label)
-
-        sep2 = QFrame()
-        sep2.setObjectName("IntakeVertSep")
-        sep2.setFixedHeight(22)
-        header_row.addWidget(sep2)
+        self.order_lot_summary_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        right_meta_stack.addWidget(self.order_lot_summary_label)
 
         self.btn_order_details = QPushButton(tr("intake.order_details_expand"))
         self.btn_order_details.setObjectName("LinkButton")
         self.btn_order_details.setCursor(Qt.CursorShape.PointingHandCursor)
-        header_row.addWidget(self.btn_order_details)
+        right_meta_stack.addWidget(self.btn_order_details, 0, Qt.AlignmentFlag.AlignRight)
+        header_row.addLayout(right_meta_stack)
         order_layout.addLayout(header_row)
 
         # 2b. Collapsible Order & Criteria Drawer (hidden by default)
@@ -760,36 +794,28 @@ class BoxIntakePage(ScrollPage):
         self.details_drawer.setVisible(False)
         order_layout.addWidget(self.details_drawer)
 
-        # 2c. Box QR Scan Bar inside the Order card
+        # 2c. Box QR Scan Bar inside the Order card (clean single-line without duplicate label)
         self.qr_scan_bar = QFrame()
         self.qr_scan_bar.setObjectName("BoxQrScanBar")
         self.qr_scan_bar.setMinimumWidth(0)
         qr_row = QHBoxLayout(self.qr_scan_bar)
-        qr_row.setContentsMargins(18, 12, 18, 12)
-        qr_row.setSpacing(14)
+        qr_row.setContentsMargins(16, 10, 16, 10)
+        qr_row.setSpacing(12)
 
         qr_icon_lbl = QLabel()
-        qr_icon_lbl.setFixedSize(26, 26)
+        self._qr_bar_icon = qr_icon_lbl
+        qr_icon_lbl.setFixedSize(24, 24)
         qr_icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        qr_icon_lbl.setPixmap(_make_qr_pixmap(24, "#1E3A8A"))
+        qr_icon_lbl.setPixmap(_make_qr_pixmap(22, "#1E3A8A"))
         qr_row.addWidget(qr_icon_lbl)
-
-        sep3 = QFrame()
-        sep3.setObjectName("IntakeVertSep")
-        sep3.setFixedHeight(24)
-        qr_row.addWidget(sep3)
 
         self.working_on_label = QLabel("")
         self.working_on_label.setObjectName("IntakeQrLabel")
         qr_row.addWidget(self.working_on_label)
 
-        sep4 = QFrame()
-        sep4.setObjectName("IntakeVertSep")
-        sep4.setFixedHeight(24)
-        qr_row.addWidget(sep4)
-
         self.scan_box_label = QLabel(tr("intake.scan_box_label"))
         self.scan_box_label.setObjectName("IntakeQrLabel")
+        self.scan_box_label.setVisible(False)
         qr_row.addWidget(self.scan_box_label)
 
         self.scan_field = QLineEdit()
@@ -1044,8 +1070,21 @@ class BoxIntakePage(ScrollPage):
         self._suggest_popup.header_lbl.setText(tr("intake.head_smart_header"))
         if self._suggest_popup.isVisible() and self._suggest_popup.orders:
             self._suggest_popup.show_suggestions(self._suggest_popup.orders)
+        self._sync_scaled_buttons()
         if self._order is not None:
             self._render_order_card(self._order)
+
+    def _sync_scaled_buttons(self) -> None:
+        f_btn = QFont("Inter")
+        f_btn.setPixelSize(13)
+        f_btn.setWeight(QFont.Weight.Bold)
+        fm = QFontMetrics(f_btn)
+        self.btn_continue_inspecting.setMinimumWidth(
+            max(200, fm.horizontalAdvance(self.btn_continue_inspecting.text()) + 52)
+        )
+        self.btn_find_order.setMinimumWidth(max(96, fm.horizontalAdvance(self.btn_find_order.text()) + 38))
+        self.btn_qr_scan.setMinimumWidth(max(104, fm.horizontalAdvance(self.btn_qr_scan.text()) + 54))
+        self.btn_qr_preview.setMinimumWidth(max(96, fm.horizontalAdvance(self.btn_qr_preview.text()) + 38))
 
     # ------------------------------------------------------------------
     # Public API
@@ -1603,12 +1642,49 @@ class BoxIntakePage(ScrollPage):
         self.last_error_code = None
         self.error_label.setVisible(False)
 
+    def _sync_search_layout(self, *, force: bool = False) -> None:
+        vw = self.scroll.viewport().width()
+        win = self.window()
+        win_w = win.width() if (win is not None and win is not self and win.width() > 0) else (vw + 248)
+        two_rows = (0 < vw < 820) or (0 < win_w < 1100)
+        if not force and two_rows == self._search_two_rows:
+            return
+        self._search_two_rows = two_rows
+        self._search_grid.removeWidget(self._search_input_group)
+        self._search_grid.removeWidget(self._search_qr_group)
+        if two_rows:
+            self._search_grid.addWidget(self._search_input_group, 0, 0)
+            self._search_grid.addWidget(self._search_qr_group, 1, 0)
+            self._search_grid.setColumnStretch(0, 1)
+            self._search_grid.setColumnStretch(1, 0)
+        else:
+            self._search_grid.addWidget(self._search_input_group, 0, 0)
+            self._search_grid.addWidget(self._search_qr_group, 0, 1)
+            self._search_grid.setColumnStretch(0, 1)
+            self._search_grid.setColumnStretch(1, 0)
+
+    def _sync_theme_icons(self, active_theme: str = "") -> None:
+        is_dark = active_theme == "dark"
+        search_col = "#E2E8F0" if is_dark else "#0F172A"
+        qr_col = "#7DD3FC" if is_dark else "#1E3A8A"
+        cube_col = "#38BDF8" if is_dark else "#1D4ED8"
+        self.search_icon_label.setPixmap(_make_search_pixmap(20, search_col))
+        self.btn_qr_scan.setIcon(QIcon(_make_qr_pixmap(18, qr_col)))
+        self._order_cube_icon.setPixmap(_make_cube_pixmap(28, cube_col))
+        self._qr_bar_icon.setPixmap(_make_qr_pixmap(22, qr_col))
+        self.btn_scan_cam.setIcon(QIcon(_make_qr_pixmap(18, qr_col)))
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 — Qt override
+        super().resizeEvent(event)
+        self._sync_search_layout()
+
     def hideEvent(self, event) -> None:  # noqa: N802 — Qt override
         self._suggest_popup.hide()
         super().hideEvent(event)
 
     def showEvent(self, event) -> None:  # noqa: N802 — Qt override
         super().showEvent(event)
+        self._sync_search_layout()
         self.refresh_catalog_data()
         target_focus = self.scan_field if self._order is not None else self.order_code_field
         QTimer.singleShot(0, target_focus.setFocus)

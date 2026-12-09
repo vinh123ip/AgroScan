@@ -31,10 +31,17 @@ class AssessmentResultPage(ScrollPage):
         language_manager().language_changed.connect(self.retranslate_ui)
 
     def _init_ui(self) -> None:
-        self.body.addWidget(PageHeader(
-            "Assessment Result",
-            "Python rule engine result for this box. Submit to send it to the review queue.",
-        ))
+        self.header = PageHeader(tr("nav.page.assessment_result"))
+        self.btn_back = QPushButton("← Back to Live")
+        self.btn_back.setObjectName("SecondaryButton")
+        self.btn_submit = QPushButton("Submit for Review →")
+        self.btn_submit.setObjectName("PrimaryButton")
+        for btn, min_w in ((self.btn_back, 132), (self.btn_submit, 168)):
+            btn.setFixedHeight(40)
+            btn.setMinimumWidth(min_w)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.header.add_action_widget(btn)
+        self.body.addWidget(self.header)
 
         # Unified Recoverable Error & Manual Fallback Handoff Banner (3.3.5.7, US17)
         self.fallback_card = SectionCard(tr("handoff.error_banner_title"))
@@ -70,7 +77,7 @@ class AssessmentResultPage(ScrollPage):
         self.next_scan_field.setObjectName("FormField")
         self.next_scan_field.setMinimumWidth(0)
         self.next_scan_field.setPlaceholderText(
-            "Scan next box — this box is submitted for review automatically"
+            "Scan next box QR to submit this box and open the next one..."
         )
         next_card.body.addWidget(self.next_scan_field)
         self.error_label = QLabel("")
@@ -79,20 +86,6 @@ class AssessmentResultPage(ScrollPage):
         self.error_label.setVisible(False)
         next_card.body.addWidget(self.error_label)
         self.body.addWidget(next_card)
-
-        actions = QHBoxLayout()
-        self.btn_back = QPushButton("←  Back to Live Inspection")
-        self.btn_back.setObjectName("SecondaryButton")
-        self.btn_submit = QPushButton("Submit for Review  →")
-        self.btn_submit.setObjectName("PrimaryButton")
-        actions.addWidget(self.btn_back)
-        actions.addStretch()
-        actions.addWidget(self.btn_submit)
-        for btn in (self.btn_back, self.btn_submit):
-            btn.setFixedHeight(44)
-            btn.setMinimumWidth(160)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.body.addLayout(actions)
         self.body.addStretch()
 
         self.btn_back.clicked.connect(self.back_requested)
@@ -103,6 +96,10 @@ class AssessmentResultPage(ScrollPage):
         self.next_scan_field.textEdited.connect(lambda: self.error_label.setVisible(False))
 
     def retranslate_ui(self, _lang: str = "") -> None:
+        self.header.set_text(tr("nav.page.assessment_result"))
+        is_vi = language_manager().language == "vi"
+        self.btn_back.setText("← Quay lại kiểm định" if is_vi else "← Back to Live")
+        self.btn_submit.setText("Gửi phê duyệt →" if is_vi else "Submit for Review →")
         title_lbl = self.fallback_card.findChild(QLabel, "FormSectionTitle")
         if title_lbl is not None:
             title_lbl.setText(tr("handoff.error_banner_title").upper())

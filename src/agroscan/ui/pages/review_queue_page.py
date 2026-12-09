@@ -46,10 +46,58 @@ from agroscan.ui.components.status_badge import StatusBadge, tone_of
 from agroscan.ui.formatting import fmt_datetime
 
 
+class _QueueRowCard(QFrame):
+    """Two-line pending session card inside Review Queue table (never truncates box code)."""
+
+    def __init__(
+        self,
+        box_code_text: str,
+        meta_text: str,
+        ai_text: str,
+        ai_tone: str,
+        selected: bool = False,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("QueueItemCard")
+        self.setProperty("selected", "true" if selected else "false")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(10, 8, 10, 8)
+        row.setSpacing(6)
+
+        text_col = QVBoxLayout()
+        text_col.setContentsMargins(0, 0, 0, 0)
+        text_col.setSpacing(2)
+        self.code_lbl = QLabel(box_code_text)
+        self.code_lbl.setObjectName("QueueItemCode")
+        self.meta_lbl = QLabel(meta_text)
+        self.meta_lbl.setObjectName("QueueItemMeta")
+        text_col.addWidget(self.code_lbl)
+        text_col.addWidget(self.meta_lbl)
+        row.addLayout(text_col, 1)
+
+        self.pill = QLabel(ai_text)
+        self.pill.setObjectName("QueueAiPill")
+        self.pill.setProperty("tone", ai_tone)
+        self.pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        row.addWidget(self.pill, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def set_selected(self, selected: bool) -> None:
+        val = "true" if selected else "false"
+        if self.property("selected") != val:
+            self.setProperty("selected", val)
+            self.style().unpolish(self)
+            self.style().polish(self)
+            self.code_lbl.style().unpolish(self.code_lbl)
+            self.code_lbl.style().polish(self.code_lbl)
+
+
 class ReviewQueuePage(QWidget):
 
     # Both panel footers (lot signing card / decision bar) share this height so their rules line up.
-    _FOOTER_HEIGHT = 141
+    _FOOTER_HEIGHT = 132
 
     review_submitted = Signal(object)   # InspectionRecord
     lot_signed = Signal(object)         # LotDecisionRecord
@@ -62,12 +110,13 @@ class ReviewQueuePage(QWidget):
         self._repo = repo
         self._user = user
         self._local_bundle: Optional[ReviewerKeyBundle] = None
+        self._queue_cards: list[_QueueRowCard] = []
         self._init_ui()
         self.refresh()
 
     def _init_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(28, 24, 28, 24)
+        root.setContentsMargins(24, 18, 24, 20)
         root.setSpacing(12)
         self.header = PageHeader(tr("review.title"), tr("review.subtitle"), is_mock=False)
         root.addWidget(self.header)
@@ -76,30 +125,33 @@ class ReviewQueuePage(QWidget):
         splitter.setObjectName("ReviewSplitter")
         splitter.setChildrenCollapsible(False)
 
-        # ── Left column: queue list (about 8 rows visible) + lot signing summary card ──
+        # ── Left column: 2-line queue cards + lot signing summary card ──
         list_panel = QFrame()
         list_panel.setObjectName("ReviewPanel")
-        list_panel.setMinimumWidth(260)
+        list_panel.setMinimumWidth(252)
         list_layout = QVBoxLayout(list_panel)
         list_layout.setContentsMargins(0, 0, 0, 0)
         list_layout.setSpacing(0)
         list_header = QFrame()
         list_header.setObjectName("ReviewPanelHeader")
-        list_header.setFixedHeight(48)
+        list_header.setFixedHeight(42)
         list_header_row = QHBoxLayout(list_header)
-        list_header_row.setContentsMargins(16, 0, 16, 0)
+        list_header_row.setContentsMargins(16, 8, 16, 4)
         self.count_label = QLabel("")
         self.count_label.setObjectName("FormSectionTitle")
         list_header_row.addWidget(self.count_label)
         list_layout.addWidget(list_header)
+
         self.queue_table = DataTable([tr("review.col_box"), tr("review.col_product"), tr("review.col_ai")])
-        self.queue_table.setProperty("panelTable", True)   # flat table inside the framed panel
-        self.queue_table.setMinimumHeight(8 * self.queue_table.verticalHeader().defaultSectionSize() + 40)
+        self.queue_table.setProperty("panelTable", True)
+        self.queue_table.setAlternatingRowColors(False)
+        self.queue_table.horizontalHeader().setVisible(False)
+        self.queue_table.setColumnHidden(1, True)
+        self.queue_table.setColumnHidden(2, True)
+        self.queue_table.verticalHeader().setDefaultSectionSize(64)
+        self.queue_table.setMinimumHeight(180)
         header = self.queue_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        header.resizeSection(2, 88)
         list_layout.addWidget(self.queue_table, 1)
 
         self.lot_mini_card = QFrame()
@@ -182,7 +234,7 @@ class ReviewQueuePage(QWidget):
         self.notes_field = QPlainTextEdit()
         self.notes_field.setObjectName("NotesField")
         self.notes_field.setPlaceholderText(tr("review.reason_placeholder"))
-        self.notes_field.setFixedHeight(64)
+        self.notes_field.setFixedHeight(56)
         bar.addWidget(self.notes_field)
 
         self.decision_error_label = QLabel("")
@@ -194,14 +246,22 @@ class ReviewQueuePage(QWidget):
         buttons = QHBoxLayout()
         buttons.setSpacing(10)
         self._decision_buttons: dict[ReviewerDecision, QPushButton] = {}
+        self._decision_shortcuts: dict[ReviewerDecision, str] = {
+            ReviewerDecision.PASS: "Ctrl+1",
+            ReviewerDecision.FAIL: "Ctrl+2",
+            ReviewerDecision.RE_INSPECT: "Ctrl+3",
+        }
         for decision, name in (
             (ReviewerDecision.PASS,       "PassButton"),
             (ReviewerDecision.FAIL,       "DangerButton"),
             (ReviewerDecision.RE_INSPECT, "SecondaryButton"),
         ):
-            btn = QPushButton(tr(f"decision.{decision.value}"))
+            lbl = tr(f"decision.{decision.value}")
+            sc = self._decision_shortcuts[decision]
+            btn = QPushButton(lbl)
             btn.setObjectName(name)
-            btn.setFixedHeight(42)
+            btn.setFixedHeight(40)
+            btn.setToolTip(f"{lbl} ({sc})")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _=False, d=decision: self._on_decide(d))
             buttons.addWidget(btn, 1)
@@ -212,7 +272,7 @@ class ReviewQueuePage(QWidget):
         splitter.addWidget(right_panel)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([340, 860])
+        splitter.setSizes([258, 860])
         splitter.setHandleWidth(12)
         root.addWidget(splitter, 1)
 
@@ -364,10 +424,7 @@ class ReviewQueuePage(QWidget):
             self.lot_mini_badge.set_tone("critical", tr("review.verify_failed"))
 
     def retranslate_ui(self, _lang: str = "") -> None:
-        labels = self.header.findChildren(QLabel)
-        if len(labels) >= 2:
-            labels[0].setText(tr("review.title"))
-            labels[1].setText(tr("review.subtitle"))
+        self.header.set_text(tr("review.title"), tr("review.subtitle"))
         self.empty_label.setText(tr("review.empty"))
         self.notes_field.setPlaceholderText(tr("review.reason_placeholder"))
         self.queue_table.setHorizontalHeaderLabels(
@@ -380,7 +437,10 @@ class ReviewQueuePage(QWidget):
         self.btn_open_lot.setText(tr("review.lot_open_btn"))
         self.lot_dialog.setWindowTitle(tr("review.lot_dialog_title"))
         for decision, btn in self._decision_buttons.items():
-            btn.setText(tr(f"decision.{decision.value}"))
+            lbl = tr(f"decision.{decision.value}")
+            sc = self._decision_shortcuts[decision]
+            btn.setText(lbl)
+            btn.setToolTip(f"{lbl} ({sc})")
         self.attempt_title.setText(tr("review.attempt_card"))
         self.attempt_reason_field.setPlaceholderText(tr("review.attempt_reason_placeholder"))
         self.btn_select_attempt.setText(tr("review.attempt_apply_btn"))
@@ -401,6 +461,7 @@ class ReviewQueuePage(QWidget):
     def refresh(self) -> None:
         pending = self._repo.pending_records()
         self.count_label.setText(tr("review.pending_count", n=len(pending)))
+        self._queue_cards.clear()
         self.queue_table.set_rows([
             [
                 r.session.box_code.text,
@@ -413,19 +474,41 @@ class ReviewQueuePage(QWidget):
         for row, r in enumerate(pending):
             box_item = self.queue_table.item(row, 0)
             if box_item is not None:
+                # Hide underlying plain text so custom 2-line card renders cleanly without ghost text
+                box_item.setForeground(QColor(0, 0, 0, 0))
                 box_item.setToolTip(
-                    f"{r.session.inspector} · {fmt_datetime(r.session.started_at)}"
+                    f"{r.session.box_code.text} · {r.session.inspector} · {fmt_datetime(r.session.started_at)}"
                 )
+            ai_tone = tone_of(r.assessment.recommendation)
             ai_item = self.queue_table.item(row, 2)
-            color = tone_colors.get(tone_of(r.assessment.recommendation))
+            color = tone_colors.get(ai_tone)
             if ai_item is not None and color:
                 ai_item.setForeground(QColor(color))
+
+            time_short = r.session.started_at.strftime("%H:%M")
+            card = _QueueRowCard(
+                box_code_text=r.session.box_code.text,
+                meta_text=f"{r.session.product.name} · {time_short}",
+                ai_text=tr(f"rec.{r.assessment.recommendation.value}"),
+                ai_tone=ai_tone,
+                selected=(row == 0),
+                parent=self.queue_table,
+            )
+            holder = QWidget()
+            h_lay = QVBoxLayout(holder)
+            h_lay.setContentsMargins(6, 3, 6, 3)
+            h_lay.addWidget(card)
+            self.queue_table.setCellWidget(row, 0, holder)
+            self._queue_cards.append(card)
         if pending:
             self.queue_table.selectRow(0)
         self._on_selection_changed()
         self._refresh_lot_selector()
 
     def _on_selection_changed(self) -> None:
+        sel_row = self.queue_table.currentRow()
+        for idx, card in enumerate(self._queue_cards):
+            card.set_selected(idx == sel_row)
         record: Optional[InspectionRecord] = self.queue_table.selected_payload()
         has_record = record is not None
         self.empty_label.setVisible(not has_record)

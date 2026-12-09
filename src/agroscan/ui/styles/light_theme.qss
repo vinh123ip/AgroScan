@@ -135,6 +135,19 @@ QToolTip {
     color: #FFFFFF;
 }
 
+#Navigation[compact="true"]::item {
+    height: 33px;
+    margin-bottom: 2px;
+    font-size: 13px;
+}
+
+#Navigation[compact="true"]::item:disabled {
+    height: 26px;
+    font-size: 14px;
+    padding-bottom: 2px;
+    margin-bottom: 1px;
+}
+
 #DemoBadge {
     background-color: #FEF3C7;
     color: #B45309;
@@ -146,7 +159,20 @@ QToolTip {
     letter-spacing: 1.2px;
 }
 
-#Sidebar #DemoBadge {
+#Sidebar #Navigation[compact="true"]::item {
+    height: 33px;
+    margin-bottom: 2px;
+    font-size: 13px;
+}
+
+#Navigation[compact="true"]::item:disabled {
+    height: 26px;
+    font-size: 14px;
+    padding-bottom: 2px;
+    margin-bottom: 1px;
+}
+
+#DemoBadge {
     background-color: #1D355E;
     color: #A8CCFC;
     border: 1px solid #2F4F82;
@@ -247,11 +273,12 @@ QMenu#AccountMenu::item:selected {
 #BreadcrumbItem {
     background-color: transparent;
     color: #64748B;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 600;
     border: 1px solid transparent;
     border-radius: 6px;
-    padding: 4px 8px;
+    padding: 4px 5px;
+    min-width: 0px;
 }
 
 #BreadcrumbItem:hover {
@@ -330,13 +357,13 @@ QMenu#AccountMenu::item:selected {
 
 #LocationTimeLabel,
 #DateLabel {
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 600;
     color: #334155;
     background-color: #F8FAFC;
     border: 1px solid #E2E8F0;
     border-radius: 8px;
-    padding: 7px 12px;
+    padding: 6px 8px;
 }
 
 #RoleBadge {
@@ -400,26 +427,26 @@ QMenu#AccountMenu::item:selected {
    ==================================================== */
 
 #PageTitle {
-    font-size: 36px;
+    font-size: 28px;
     font-weight: 800;
     color: #0F172A;
     letter-spacing: -0.5px;
 }
 
 #PageTitleSmall {
-    font-size: 28px;
+    font-size: 26px;
     font-weight: 800;
     color: #0F172A;
 }
 
 #PageSubtitle {
-    font-size: 15px;
+    font-size: 13px;
     color: #64748B;
 }
 
 #StatCard {
     background-color: #FFFFFF;
-    border-radius: 14px;
+    border-radius: 12px;
     border: 1px solid #E2E8F0;
 }
 
@@ -429,22 +456,32 @@ QMenu#AccountMenu::item:selected {
 }
 
 #CardTitle {
-    font-size: 12px;
+    font-size: 11px;
     font-weight: 700;
     color: #64748B;
-    letter-spacing: 1px;
+    letter-spacing: 0.8px;
 }
 
 #CardValue {
-    font-size: 42px;
+    font-size: 32px;
     font-weight: 800;
     color: #0F172A;
 }
+#CardValue[tone="good"] {
+    color: #15803D;
+}
+#CardValue[tone="critical"] {
+    color: #B91C1C;
+}
 
 #CardNote {
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 500;
     color: #64748B;
+}
+#CardNote[tone="good"] {
+    color: #15803D;
+    font-weight: 700;
 }
 
 /* ====================================================
@@ -512,14 +549,14 @@ QMenu#AccountMenu::item:selected {
 }
 
 #FormLabel {
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 600;
     color: #334155;
-    min-width: 148px;
+    min-width: 96px;
 }
 
 #InlineFormLabel {
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 600;
     color: #334155;
 }
@@ -531,10 +568,37 @@ QMenu#AccountMenu::item:selected {
     border: 1px solid #CBD5E1;
     border-radius: 8px;
     color: #0F172A;
-    font-size: 14px;
-    padding: 10px 14px;
+    font-size: 13px;
+    padding: 8px 12px;
     selection-background-color: #2563EB;
     selection-color: #FFFFFF;
+}
+
+QDateEdit#FormField {
+    min-width: 108px;
+    padding: 6px 26px 6px 10px;
+}
+QDateEdit#FormField:disabled {
+    background-color: #F8FAFC;
+    color: #94A3B8;
+    border: 1px solid #E2E8F0;
+}
+QDateEdit#FormField::drop-down {
+    subcontrol-origin: border;
+    subcontrol-position: center right;
+    width: 26px;
+    border: none;
+    background: transparent;
+}
+QDateEdit#FormField::down-arrow {
+    image: url(styles/chevron_down.svg);
+    width: 12px;
+    height: 12px;
+}
+QDateEdit#FormField::down-arrow:disabled {
+    image: url(styles/chevron_down_disabled.svg);
+    width: 12px;
+    height: 12px;
 }
 
 #FormField:hover,
@@ -578,9 +642,9 @@ QMenu#AccountMenu::item:selected {
     border: 1px solid #CBD5E1;
     border-radius: 8px;
     color: #0F172A;
-    font-size: 14px;
-    padding: 8px 14px;
-    min-height: 24px;
+    font-size: 13px;
+    padding: 4px 28px 4px 12px;
+    min-height: 20px;
 }
 #FormCombo:hover {
     border: 1px solid #94A3B8;
@@ -588,9 +652,27 @@ QMenu#AccountMenu::item:selected {
 #FormCombo:focus {
     border: 1px solid #2563EB;
 }
+#FormCombo:disabled {
+    background-color: #F8FAFC;
+    color: #94A3B8;
+    border: 1px solid #E2E8F0;
+}
 #FormCombo::drop-down {
+    subcontrol-origin: border;
+    subcontrol-position: center right;
     border: none;
-    width: 32px;
+    width: 28px;
+    background: transparent;
+}
+#FormCombo::down-arrow {
+    image: url(styles/chevron_down.svg);
+    width: 12px;
+    height: 12px;
+}
+#FormCombo::down-arrow:disabled {
+    image: url(styles/chevron_down_disabled.svg);
+    width: 12px;
+    height: 12px;
 }
 #FormCombo QAbstractItemView {
     background-color: #FFFFFF;
@@ -607,9 +689,9 @@ QMenu#AccountMenu::item:selected {
     border: 1px solid #CBD5E1;
     border-radius: 8px;
     color: #0F172A;
-    font-size: 14px;
-    padding: 8px 12px;
-    min-height: 24px;
+    font-size: 13px;
+    padding: 4px 28px 4px 12px;
+    min-height: 20px;
     selection-background-color: #2563EB;
     selection-color: #FFFFFF;
 }
@@ -618,6 +700,46 @@ QMenu#AccountMenu::item:selected {
 }
 #FormSpin:focus {
     border: 1px solid #2563EB;
+}
+#FormSpin:disabled {
+    background-color: #F8FAFC;
+    color: #94A3B8;
+    border: 1px solid #E2E8F0;
+}
+#FormSpin::up-button {
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 24px;
+    border-left: 1px solid #E2E8F0;
+    border-bottom: 1px solid #E2E8F0;
+    border-top-right-radius: 7px;
+    background-color: #F8FAFC;
+}
+#FormSpin::down-button {
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 24px;
+    border-left: 1px solid #E2E8F0;
+    border-bottom-right-radius: 7px;
+    background-color: #F8FAFC;
+}
+#FormSpin::up-button:hover,
+#FormSpin::down-button:hover {
+    background-color: #EFF6FF;
+}
+#FormSpin::up-button:pressed,
+#FormSpin::down-button:pressed {
+    background-color: #DBEAFE;
+}
+#FormSpin::up-arrow {
+    image: url(styles/spin_plus.svg);
+    width: 10px;
+    height: 10px;
+}
+#FormSpin::down-arrow {
+    image: url(styles/spin_minus.svg);
+    width: 10px;
+    height: 10px;
 }
 
 #FormDivider {
@@ -634,11 +756,12 @@ QMenu#AccountMenu::item:selected {
 #PrimaryButton {
     background-color: #2563EB;
     color: #FFFFFF;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 700;
     border: none;
     border-radius: 8px;
-    padding: 0 24px;
+    padding: 0 16px;
+    min-width: 0px;
     letter-spacing: 0.2px;
 }
 #PrimaryButton:hover {
@@ -651,11 +774,12 @@ QMenu#AccountMenu::item:selected {
 #SecondaryButton {
     background-color: #FFFFFF;
     color: #334155;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 600;
     border: 1px solid #CBD5E1;
     border-radius: 8px;
-    padding: 0 20px;
+    padding: 0 14px;
+    min-width: 0px;
 }
 #SecondaryButton:hover {
     background-color: #F8FAFC;
@@ -1139,8 +1263,9 @@ QScrollBar::sub-page:horizontal {
     border-radius: 8px;
     font-size: 12px;
     font-weight: 800;
-    letter-spacing: 0.6px;
-    padding: 0 12px;
+    letter-spacing: 0.4px;
+    padding: 0 9px;
+    min-width: 0px;
 }
 #LangToggleButton:hover {
     background-color: #DBEAFE;
@@ -1318,7 +1443,8 @@ QScrollBar::sub-page:horizontal {
     padding: 9px 14px;
 }
 #BoxQrScanInput:focus {
-    border: 1.5px solid #2563EB;
+    border: 2px solid #2563EB;
+    padding: 8px 13px;
 }
 #BoxListContainer {
     background-color: #FFFFFF;
@@ -1497,32 +1623,294 @@ QScrollBar::sub-page:horizontal {
     border: 1px solid #CBD5E1;
 }
 
-/* ===== Review Queue — framed panels (GitHub Desktop style) ===== */
-#ReviewPanel { background-color: #FFFFFF; border: 1px solid #94A3B8; border-radius: 10px; }
-#ReviewPanelHeader, #ReviewDetailHeader {
-    background-color: #F1F5F9; border: none; border-bottom: 1px solid #94A3B8;
-    border-top-left-radius: 9px; border-top-right-radius: 9px;
+/* ===== Review Queue — clean soft-bordered panels (v2) ===== */
+#ReviewPanel { background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; }
+#ReviewPanelHeader {
+    background-color: #FFFFFF; border: none;
+    border-top-left-radius: 11px; border-top-right-radius: 11px;
+}
+#ReviewDetailHeader {
+    background-color: #FFFFFF; border: none; border-bottom: 1px solid #F1F5F9;
+    border-top-left-radius: 11px; border-top-right-radius: 11px;
 }
 #ReviewPanelFooter, #DecisionBar {
-    background-color: #F1F5F9; border: none; border-top: 1px solid #94A3B8;
-    border-bottom-left-radius: 9px; border-bottom-right-radius: 9px;
+    background-color: #FFFFFF; border: none; border-top: 1px solid #E2E8F0;
+    border-bottom-left-radius: 11px; border-bottom-right-radius: 11px;
 }
-#DataTable[panelTable="true"] { border: none; border-radius: 0; outline: 0; }
+#DataTable[panelTable="true"] { border: none; border-radius: 0; outline: 0; background-color: transparent; color: transparent; selection-color: transparent; }
 #ReviewSplitter::handle { background: transparent; }
-#DataTable[panelTable="true"]::item { border-bottom: 1px solid #CBD5E1; }
+#DataTable[panelTable="true"]::item { border-bottom: none; padding: 2px 8px; color: transparent; background-color: transparent; }
+#DataTable[panelTable="true"]::item:selected { background-color: transparent; color: transparent; }
 #DetailTabs { background: transparent; }
-#DetailTabs::pane { border: none; border-top: 1px solid #CBD5E1; background-color: #FFFFFF; }
+#DetailTabs::pane { border: none; border-top: 1px solid #E2E8F0; background-color: #FFFFFF; }
 #DetailTabs QTabBar { background: transparent; }
 #DetailTabs QTabBar::tab {
-    background: transparent; color: #64748B; padding: 10px 16px; font-size: 13px;
-    border: none; border-bottom: 2px solid transparent; margin-right: 2px;
+    background: transparent; color: #64748B; padding: 9px 14px; font-size: 13px; font-weight: 500;
+    border: none; border-bottom: 2px solid transparent; margin-right: 4px;
 }
-#DetailTabs QTabBar::tab:selected { color: #2563EB; font-weight: 600; border-bottom: 2px solid #2563EB; }
+#DetailTabs QTabBar::tab:selected { color: #2563EB; font-weight: 700; border-bottom: 2px solid #2563EB; }
 #DetailTabs QTabBar::tab:hover:!selected { color: #0F172A; }
 #DetailTabs QWidget#ScrollContent { background-color: #FFFFFF; }
-#LinkButton { background: transparent; border: none; color: #2563EB; font-size: 13px; padding: 2px 0; text-align: left; }
+#LinkButton { background: transparent; border: none; color: #2563EB; font-size: 13px; font-weight: 600; padding: 2px 0; text-align: left; }
 #LinkButton:hover { color: #1D4ED8; }
-#CompactTitle { font-size: 16px; font-weight: 700; color: #0F172A; }
-#CompactMeta { color: #64748B; font-size: 12px; }
-#CompactSummary { color: #0F172A; font-size: 14px; font-weight: 600; }
-#DetailTabs #FormCard { border: 1px solid #CBD5E1; border-radius: 10px; }
+#CompactTitle { font-size: 14px; font-weight: 800; color: #0F172A; }
+#CompactMeta { color: #64748B; font-size: 12px; font-weight: 500; }
+#CompactSummary { color: #0F172A; font-size: 14px; font-weight: 700; }
+#DetailTabs #FormCard { border: 1px solid #E2E8F0; border-radius: 10px; }
+
+/* ===== Contextual Help, Theme Toggle, Popovers & v2 Cards ===== */
+#ThemeToggleButton,
+#HelpButton {
+    background-color: #F8FAFC;
+    border: 1px solid #E2E8F0;
+    border-radius: 8px;
+    padding: 0px;
+}
+#ThemeToggleButton:hover,
+#HelpButton:hover {
+    background-color: #EFF6FF;
+    border: 1px solid #93C5FD;
+}
+#ThemeToggleButton:pressed,
+#HelpButton:pressed {
+    background-color: #DBEAFE;
+}
+#InfoIconButton {
+    background-color: transparent;
+    border: none;
+    border-radius: 10px;
+    padding: 0px;
+}
+#InfoIconButton:hover {
+    background-color: #EFF6FF;
+}
+#InfoPopoverCard, #QuickHelpDialog {
+    background-color: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    border-radius: 12px;
+}
+#InfoPopoverTitle {
+    font-size: 13px;
+    font-weight: 700;
+    color: #0F172A;
+}
+#InfoPopoverBody {
+    font-size: 13px;
+    font-weight: 400;
+    color: #334155;
+}
+#ShortcutKeyBadge {
+    background-color: #F1F5F9;
+    color: #0F172A;
+    border: 1px solid #CBD5E1;
+    border-radius: 6px;
+    font-family: "Consolas", "Courier New", monospace;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 3px 8px;
+}
+#QueueItemCard {
+    background-color: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-radius: 10px;
+}
+#QueueItemCard[selected="true"] {
+    background-color: #EFF6FF;
+    border: 1.5px solid #93C5FD;
+}
+#QueueItemCode {
+    font-size: 12px;
+    font-weight: 700;
+    color: #0F172A;
+}
+#QueueItemCard[selected="true"] #QueueItemCode {
+    color: #1D4ED8;
+}
+#QueueItemMeta {
+    font-size: 12px;
+    font-weight: 500;
+    color: #64748B;
+}
+#QueueAiPill {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 3px 10px;
+    border-radius: 10px;
+}
+#QueueAiPill[tone="good"] {
+    background-color: #DCFCE7;
+    color: #15803D;
+}
+#QueueAiPill[tone="critical"] {
+    background-color: #FEE2E2;
+    color: #B91C1C;
+}
+#QueueAiPill[tone="warning"] {
+    background-color: #FEF3C7;
+    color: #B45309;
+}
+#MetricTile {
+    background-color: #F8FAFC;
+    border: 1px solid #E2E8F0;
+    border-radius: 10px;
+}
+#MetricTileBlue {
+    background-color: #EFF6FF;
+    border: 1px solid #BFDBFE;
+    border-radius: 10px;
+}
+#MetricTileKey {
+    font-size: 11px;
+    font-weight: 700;
+    color: #64748B;
+}
+#MetricTileBlueKey {
+    font-size: 11px;
+    font-weight: 700;
+    color: #2563EB;
+}
+#MetricTileValue {
+    font-size: 24px;
+    font-weight: 800;
+    color: #0F172A;
+}
+#MetricTileBlueValue {
+    font-size: 24px;
+    font-weight: 800;
+    color: #1D4ED8;
+}
+#MetricTileSub {
+    font-size: 11px;
+    font-weight: 500;
+    color: #64748B;
+}
+#MetricTileBlueSub {
+    font-size: 11px;
+    font-weight: 600;
+    color: #2563EB;
+}
+#HealthTile {
+    background-color: #F8FAFC;
+    border: 1px solid #E2E8F0;
+    border-radius: 10px;
+}
+#HealthTitle {
+    font-size: 13px;
+    font-weight: 700;
+    color: #0F172A;
+}
+#HealthSub {
+    font-size: 12px;
+    font-weight: 500;
+    color: #64748B;
+}
+#HealthBadge {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 3px 10px;
+    border-radius: 10px;
+    background-color: #E2E8F0;
+    color: #475569;
+}
+#HealthBadge[state="ok"] {
+    background-color: #DCFCE7;
+    color: #15803D;
+}
+#HealthBadge[state="running"] {
+    background-color: #DBEAFE;
+    color: #1D4ED8;
+}
+#HealthBadge[state="error"] {
+    background-color: #FEE2E2;
+    color: #B91C1C;
+}
+#NeutralBadge {
+    background-color: #F1F5F9;
+    color: #475569;
+    border: 1px solid #E2E8F0;
+    border-radius: 10px;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 3px 10px;
+}
+
+/* ===== Light-Theme Calendar Popup (immune to Windows Dark Mode) ===== */
+QCalendarWidget {
+    background-color: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    border-radius: 10px;
+}
+QCalendarWidget QWidget {
+    alternate-background-color: #F8FAFC;
+}
+QCalendarWidget QWidget#qt_calendar_navigationbar {
+    background-color: #183059;
+    border-top-left-radius: 9px;
+    border-top-right-radius: 9px;
+    padding: 4px 6px;
+    min-height: 36px;
+}
+QCalendarWidget QToolButton {
+    color: #FFFFFF;
+    background-color: transparent;
+    border: none;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 700;
+    padding: 4px 8px;
+}
+QCalendarWidget QToolButton:hover {
+    background-color: #285FA6;
+}
+QCalendarWidget QToolButton::menu-indicator {
+    image: none;
+    width: 0px;
+}
+QCalendarWidget QToolButton#qt_calendar_prevmonth {
+    qproperty-icon: url(styles/chevron_left_white.svg);
+    qproperty-iconSize: 14px 14px;
+}
+QCalendarWidget QToolButton#qt_calendar_nextmonth {
+    qproperty-icon: url(styles/chevron_right_white.svg);
+    qproperty-iconSize: 14px 14px;
+}
+QCalendarWidget QMenu {
+    background-color: #FFFFFF;
+    color: #0F172A;
+    border: 1px solid #CBD5E1;
+    border-radius: 8px;
+    padding: 4px;
+    font-size: 13px;
+}
+QCalendarWidget QMenu::item {
+    padding: 6px 16px;
+    border-radius: 5px;
+}
+QCalendarWidget QMenu::item:selected {
+    background-color: #EFF6FF;
+    color: #1D4ED8;
+}
+QCalendarWidget QSpinBox {
+    background-color: #FFFFFF;
+    color: #0F172A;
+    border: 1px solid #CBD5E1;
+    border-radius: 6px;
+    padding: 2px 6px;
+    font-size: 13px;
+    font-weight: 700;
+    selection-background-color: #2563EB;
+    selection-color: #FFFFFF;
+}
+QCalendarWidget QAbstractItemView:enabled {
+    background-color: #FFFFFF;
+    color: #0F172A;
+    font-size: 12px;
+    font-weight: 500;
+    selection-background-color: #2563EB;
+    selection-color: #FFFFFF;
+    outline: 0;
+    border: none;
+}
+QCalendarWidget QAbstractItemView:disabled {
+    color: #94A3B8;
+}

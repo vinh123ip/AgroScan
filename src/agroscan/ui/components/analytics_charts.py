@@ -50,6 +50,7 @@ from agroscan.models.inspection_models import (
 )
 from agroscan.services.i18n import tr
 from agroscan.ui.components.stat_card_widget import StatCardWidget
+from agroscan.ui.theme import theme_manager
 
 # ---------------------------------------------------------------------------
 # Design-System Palette (Harmonized with light_theme.qss)
@@ -70,6 +71,48 @@ COLOR_GRID = QColor("#EDF2F7")
 COLOR_AXIS = QColor("#CBD5E1")
 COLOR_HOVER_BAND = QColor(37, 99, 235, 18)
 COLOR_ROW_HOVER = QColor("#F8FAFC")
+COLOR_SURFACE = QColor("#FFFFFF")
+
+
+def _set_hex(target: QColor, hex_color: str) -> None:
+    target.setRgb(QColor(hex_color).rgb())
+
+
+def _sync_chart_palette(active_theme: str = "") -> None:
+    is_dark = (active_theme or theme_manager().theme) == "dark"
+    if is_dark:
+        _set_hex(COLOR_REMAINING, "#334155")
+        _set_hex(COLOR_TREND, "#38BDF8")
+        _set_hex(COLOR_TEXT_PRIMARY, "#F8FAFC")
+        _set_hex(COLOR_TEXT_SECONDARY, "#CBD5E1")
+        _set_hex(COLOR_TEXT_MUTED, "#94A3B8")
+        _set_hex(COLOR_GRID, "#334155")
+        _set_hex(COLOR_AXIS, "#475569")
+        COLOR_HOVER_BAND.setRgb(56, 189, 248, 28)
+        _set_hex(COLOR_ROW_HOVER, "#273449")
+        _set_hex(COLOR_SURFACE, "#1E293B")
+    else:
+        _set_hex(COLOR_REMAINING, "#E2E8F0")
+        _set_hex(COLOR_TREND, "#2563EB")
+        _set_hex(COLOR_TEXT_PRIMARY, "#0F172A")
+        _set_hex(COLOR_TEXT_SECONDARY, "#334155")
+        _set_hex(COLOR_TEXT_MUTED, "#64748B")
+        _set_hex(COLOR_GRID, "#EDF2F7")
+        _set_hex(COLOR_AXIS, "#CBD5E1")
+        COLOR_HOVER_BAND.setRgb(37, 99, 235, 18)
+        _set_hex(COLOR_ROW_HOVER, "#F8FAFC")
+        _set_hex(COLOR_SURFACE, "#FFFFFF")
+
+
+_PALETTE_HOOKED = False
+
+
+def _ensure_chart_palette_hook() -> None:
+    global _PALETTE_HOOKED
+    if not _PALETTE_HOOKED:
+        theme_manager().theme_changed.connect(_sync_chart_palette)
+        _PALETTE_HOOKED = True
+    _sync_chart_palette()
 
 _CONFORMING_CLASSES = frozenset({"fresh", "clear", "good", "healthy", "normal", "grade_a"})
 _CRITICAL_CLASSES = frozenset({"rotten", "moldy", "foreign_material", "decayed", "spoiled", "critical"})
@@ -224,8 +267,8 @@ class AnalyticsCard(QFrame):
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self.body = QVBoxLayout(self)
-        self.body.setContentsMargins(22, 18, 22, 18)
-        self.body.setSpacing(10)
+        self.body.setContentsMargins(20, 14, 20, 14)
+        self.body.setSpacing(8)
 
         header_row = QHBoxLayout()
         header_row.setContentsMargins(0, 0, 0, 0)
@@ -331,7 +374,7 @@ class ResponsiveKpiGrid(QWidget):
     def minimumSizeHint(self) -> QSize:  # noqa: N802
         return QSize(0, self._grid.minimumSize().height())
 
-    def set_stats(self, stats: Sequence[tuple[str, str, str]]) -> None:
+    def set_stats(self, stats: Sequence[tuple]) -> None:
         """Replace KPI cards safely without transient ghost widgets."""
         while self._grid.count():
             item = self._grid.takeAt(0)
@@ -340,7 +383,13 @@ class ResponsiveKpiGrid(QWidget):
                 w.hide()
                 w.setParent(None)
                 w.deleteLater()
-        self._cards = [StatCardWidget(title, val, note, self) for title, val, note in stats]
+        cards: list[StatCardWidget] = []
+        for entry in stats:
+            title, val, note = entry[0], entry[1], entry[2]
+            tone = entry[3] if len(entry) > 3 else ""
+            note_tone = entry[4] if len(entry) > 4 else ""
+            cards.append(StatCardWidget(title, val, note, self, tone=tone, note_tone=note_tone))
+        self._cards = cards
         self._relayout(force=True)
 
     def _relayout(self, *, force: bool = False) -> None:
@@ -385,6 +434,8 @@ class DailyTrendChart(QWidget):
         self._data: list[tuple[date, int, int, int]] = []
         self._hover_index: int = -1
         self._plot_rect = QRectF()
+        _ensure_chart_palette_hook()
+        theme_manager().theme_changed.connect(lambda _t: self.update())
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
         return QSize(0, self.height())
@@ -464,7 +515,7 @@ class DailyTrendChart(QWidget):
             if is_line:
                 painter.setPen(QPen(color, 1.8))
                 painter.drawLine(QPointF(cur_x, center_y), QPointF(cur_x + dot_w + 2, center_y))
-                painter.setBrush(QColor("#FFFFFF"))
+                painter.setBrush(COLOR_SURFACE)
                 painter.drawEllipse(QPointF(cur_x + (dot_w + 2) / 2.0, center_y), 2.6, 2.6)
                 cur_x += dot_w + 6
             else:
@@ -630,7 +681,7 @@ class DailyTrendChart(QWidget):
 
             # Crisp 1px white divider between stacked segments
             if drawn_boundaries:
-                painter.setPen(QPen(QColor("#FFFFFF"), 1.0))
+                painter.setPen(QPen(COLOR_SURFACE, 1.0))
                 for by in drawn_boundaries:
                     painter.drawLine(QPointF(bar_rect.left(), by), QPointF(bar_rect.right(), by))
             painter.restore()
@@ -668,7 +719,7 @@ class DailyTrendChart(QWidget):
             if is_hovered or (n <= 10 and totals[idx] > 0):
                 r = 4.2 if is_hovered else 2.8
                 painter.setPen(QPen(COLOR_TREND, 1.8))
-                painter.setBrush(QColor("#FFFFFF"))
+                painter.setBrush(COLOR_SURFACE)
                 painter.drawEllipse(pt, r, r)
 
         painter.setFont(axis_font)
@@ -816,6 +867,8 @@ class LotProgressChart(QWidget):
         self._visible_items: list[LotProgressItem] = []
         self._hover_row: int = -1
         self._row_rects: list[QRectF] = []
+        _ensure_chart_palette_hook()
+        theme_manager().theme_changed.connect(lambda _t: self.update())
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
         return QSize(0, self.height())
@@ -1033,11 +1086,11 @@ class LotProgressChart(QWidget):
                 # Unlocked sampling plan state (DB v1.2)
                 dash_pen = QPen(COLOR_AXIS, 1.1, Qt.PenStyle.DashLine)
                 painter.setPen(dash_pen)
-                painter.setBrush(QColor("#F8FAFC"))
+                painter.setBrush(COLOR_ROW_HOVER)
                 painter.drawRoundedRect(bar_rect, radius, radius)
             else:
                 painter.setPen(QPen(COLOR_REMAINING.darker(104), 0.8))
-                painter.setBrush(QColor("#EEF2F6"))
+                painter.setBrush(COLOR_REMAINING)
                 painter.drawRoundedRect(bar_rect, radius, radius)
 
                 clip = QPainterPath()
@@ -1066,7 +1119,7 @@ class LotProgressChart(QWidget):
                     cur_x += seg_w
 
                 if dividers:
-                    painter.setPen(QPen(QColor("#FFFFFF"), 1.2))
+                    painter.setPen(QPen(COLOR_SURFACE, 1.2))
                     for dx in dividers:
                         painter.drawLine(QPointF(dx, bar_rect.top()), QPointF(dx, bar_rect.bottom()))
                 painter.restore()
@@ -1171,6 +1224,8 @@ class QualityDistributionChart(QWidget):
         self._inner_r: float = 0.0
         self._slice_angles: list[tuple[float, float]] = []  # (start_deg_cw_from_top, span_deg_cw)
         self._legend_rects: list[QRectF] = []
+        _ensure_chart_palette_hook()
+        theme_manager().theme_changed.connect(lambda _t: self.update())
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
         return QSize(0, self.height())

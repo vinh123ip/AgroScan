@@ -84,53 +84,67 @@ class ReportsPage(ScrollPage):
             tr("reports.subtitle"),
             is_mock=False,
         )
+        self.dataset_badge = QLabel(
+            tr("reports.demo_dataset") if isinstance(self._repo, MockRepository) else tr("reports.live_dataset")
+        )
+        self.dataset_badge.setObjectName("NeutralBadge")
+        self.header.add_action_widget(self.dataset_badge)
         self.body.addWidget(self.header)
 
-        # Filter & Export Toolbar (responsive 2-row layout)
+        # Filter & Export Toolbar (clean 2-row responsive layout matching v2 design)
         self.filter_card = SectionCard(tr("reports.filter_card"))
-        row1 = QHBoxLayout()
-        row1.setSpacing(10)
+        self._filter_top_grid = QGridLayout()
+        self._filter_top_grid.setContentsMargins(0, 0, 0, 0)
+        self._filter_top_grid.setHorizontalSpacing(10)
+        self._filter_top_grid.setVerticalSpacing(10)
+
+        self._filter_inputs_holder = QWidget()
+        self._filter_inputs_holder.setMinimumWidth(0)
+        in_row = QHBoxLayout(self._filter_inputs_holder)
+        in_row.setContentsMargins(0, 0, 0, 0)
+        in_row.setSpacing(10)
 
         self.prod_lbl = QLabel(tr("reports.product_label"))
         self.prod_lbl.setObjectName("InlineFormLabel")
         self.product_combo = QComboBox()
         self.product_combo.setObjectName("FormCombo")
-        self.product_combo.setMinimumWidth(80)
+        self.product_combo.setFixedHeight(38)
+        self.product_combo.setMinimumWidth(60)
         self.product_combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
         self.product_combo.setMinimumContentsLength(6)
-        row1.addWidget(self.prod_lbl)
-        row1.addWidget(self.product_combo, 1)
+        in_row.addWidget(self.prod_lbl)
+        in_row.addWidget(self.product_combo, 1)
 
         self.from_lbl = QLabel(tr("reports.from_label"))
         self.from_lbl.setObjectName("InlineFormLabel")
         self.start_date_edit = QDateEdit()
         self.start_date_edit.setObjectName("FormField")
+        self.start_date_edit.setFixedHeight(38)
         self.start_date_edit.setCalendarPopup(True)
         self.start_date_edit.setDisplayFormat("yyyy-MM-dd")
         self.start_date_edit.setDate(QDate.currentDate().addDays(-30))
-        row1.addWidget(self.from_lbl)
-        row1.addWidget(self.start_date_edit)
+        in_row.addWidget(self.from_lbl)
+        in_row.addWidget(self.start_date_edit)
 
         self.to_lbl = QLabel(tr("reports.to_label"))
         self.to_lbl.setObjectName("InlineFormLabel")
         self.end_date_edit = QDateEdit()
         self.end_date_edit.setObjectName("FormField")
+        self.end_date_edit.setFixedHeight(38)
         self.end_date_edit.setCalendarPopup(True)
         self.end_date_edit.setDisplayFormat("yyyy-MM-dd")
         self.end_date_edit.setDate(QDate.currentDate())
-        row1.addWidget(self.to_lbl)
-        row1.addWidget(self.end_date_edit)
-        self.filter_card.body.addLayout(row1)
+        in_row.addWidget(self.to_lbl)
+        in_row.addWidget(self.end_date_edit)
 
-        row2 = QHBoxLayout()
-        row2.setSpacing(10)
-        self.scope_label = QLabel("")
-        self.scope_label.setObjectName("HintLabel")
-        self.scope_label.setWordWrap(True)
-        self.scope_label.setMinimumWidth(0)
-        row2.addWidget(self.scope_label, 1)
+        self._filter_btns_holder = QWidget()
+        self._filter_btns_holder.setMinimumWidth(0)
+        btns_row = QHBoxLayout(self._filter_btns_holder)
+        btns_row.setContentsMargins(0, 0, 0, 0)
+        btns_row.setSpacing(8)
+        btns_row.addStretch(1)
 
         self.btn_refresh = QPushButton(tr("reports.apply_filter"))
         self.btn_refresh.setObjectName("SecondaryButton")
@@ -139,36 +153,66 @@ class ReportsPage(ScrollPage):
         self.btn_export_pdf = QPushButton(tr("reports.export_pdf"))
         self.btn_export_pdf.setObjectName("PrimaryButton")
         for btn in (self.btn_refresh, self.btn_export_excel, self.btn_export_pdf):
-            btn.setFixedHeight(40)
+            btn.setFixedHeight(38)
             btn.setMinimumWidth(0)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            row2.addWidget(btn)
-        self.filter_card.body.addLayout(row2)
+            btns_row.addWidget(btn)
 
-        row3 = QHBoxLayout()
-        row3.setSpacing(10)
+        self._filter_top_grid.addWidget(self._filter_inputs_holder, 0, 0)
+        self._filter_top_grid.addWidget(self._filter_btns_holder, 0, 1)
+        self._filter_top_grid.setColumnStretch(0, 1)
+        self._filter_top_grid.setColumnStretch(1, 0)
+        self.filter_card.body.addLayout(self._filter_top_grid)
+        self._filter_stacked: Optional[bool] = None
+
+        self.scope_label = QLabel("")
+        self.scope_label.setObjectName("HintLabel")
+        self.scope_label.setVisible(False)
+
+        self._signed_grid = QGridLayout()
+        self._signed_grid.setContentsMargins(0, 0, 0, 0)
+        self._signed_grid.setHorizontalSpacing(10)
+        self._signed_grid.setVerticalSpacing(8)
+
+        self._signed_left_holder = QWidget()
+        self._signed_left_holder.setMinimumWidth(0)
+        sl_row = QHBoxLayout(self._signed_left_holder)
+        sl_row.setContentsMargins(0, 0, 0, 0)
+        sl_row.setSpacing(10)
         self.signed_lot_lbl = QLabel(tr("reports.signed_lot_label"))
         self.signed_lot_lbl.setObjectName("InlineFormLabel")
         self.signed_lot_combo = QComboBox()
         self.signed_lot_combo.setObjectName("FormCombo")
+        self.signed_lot_combo.setFixedHeight(38)
         self.signed_lot_combo.setMinimumWidth(0)
         self.signed_lot_combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
         self.signed_lot_combo.setMinimumContentsLength(6)
+        sl_row.addWidget(self.signed_lot_lbl)
+        sl_row.addWidget(self.signed_lot_combo, 1)
+
+        self._signed_right_holder = QWidget()
+        self._signed_right_holder.setMinimumWidth(0)
+        sr_row = QHBoxLayout(self._signed_right_holder)
+        sr_row.setContentsMargins(0, 0, 0, 0)
+        sr_row.setSpacing(10)
+        sr_row.addStretch(1)
+        self.include_trend_check = QCheckBox(tr("reports.include_trend"))
+        self.include_trend_check.setChecked(True)
         self.btn_export_signed_pdf = QPushButton(tr("reports.export_signed_pdf"))
         self.btn_export_signed_pdf.setObjectName("PrimaryButton")
         self.btn_export_signed_pdf.setFixedHeight(38)
         self.btn_export_signed_pdf.setMinimumWidth(0)
         self.btn_export_signed_pdf.setCursor(Qt.CursorShape.PointingHandCursor)
-        row3.addWidget(self.signed_lot_lbl)
-        row3.addWidget(self.signed_lot_combo, 1)
-        row3.addWidget(self.btn_export_signed_pdf)
-        self.filter_card.body.addLayout(row3)
+        sr_row.addWidget(self.include_trend_check)
+        sr_row.addWidget(self.btn_export_signed_pdf)
 
-        self.include_trend_check = QCheckBox(tr("reports.include_trend"))
-        self.include_trend_check.setChecked(True)
-        self.filter_card.body.addWidget(self.include_trend_check)
+        self._signed_grid.addWidget(self._signed_left_holder, 0, 0)
+        self._signed_grid.addWidget(self._signed_right_holder, 0, 1)
+        self._signed_grid.setColumnStretch(0, 1)
+        self._signed_grid.setColumnStretch(1, 0)
+        self.filter_card.body.addLayout(self._signed_grid)
 
         self.status_label = QLabel("")
         self.status_label.setObjectName("HintLabel")
@@ -249,7 +293,7 @@ class ReportsPage(ScrollPage):
         self.order_card.body.addWidget(self.order_table)
         self.body.addWidget(self.order_card)
 
-        # 2. Database Design v1.2 Schema Inventory & Live Record Counts (15 Base Tables + 3 Views)
+        # 2. Internal schema diagnostics table (kept populated for programmatic checks, hidden from operational UI)
         self.schema_card = SectionCard(tr("reports.schema_section"))
         self.schema_table = DataTable(["#", "Schema Object", "Type", "Records", "Domain Role"])
         s_header = self.schema_table.horizontalHeader()
@@ -259,6 +303,7 @@ class ReportsPage(ScrollPage):
         s_header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         s_header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self.schema_card.body.addWidget(self.schema_table)
+        self.schema_card.setVisible(False)
         self.body.addWidget(self.schema_card)
 
         # 3. Daily Outcomes
@@ -322,10 +367,10 @@ class ReportsPage(ScrollPage):
             self.range_pills.set_active("")
 
     def retranslate_ui(self, _lang: str = "") -> None:
-        labels = self.header.findChildren(QLabel)
-        if len(labels) >= 2:
-            labels[0].setText(tr("reports.title"))
-            labels[1].setText(tr("reports.subtitle"))
+        self.header.set_text(tr("reports.title"), tr("reports.subtitle"))
+        self.dataset_badge.setText(
+            tr("reports.demo_dataset") if isinstance(self._repo, MockRepository) else tr("reports.live_dataset")
+        )
         self.prod_lbl.setText(tr("reports.product_label"))
         self.from_lbl.setText(tr("reports.from_label"))
         self.to_lbl.setText(tr("reports.to_label"))
@@ -502,7 +547,9 @@ class ReportsPage(ScrollPage):
             (
                 tr("reports.kpi.pass_rate"),
                 pass_rate_str,
-                tr("reports.kpi.pass_rate_sub", tables=base_tables_cnt, views=views_cnt),
+                tr("reports.kpi.pass_rate_sub", passed=passed_slots, reviewed=reviewed_slots),
+                "",
+                "good" if reviewed_slots > 0 else "",
             ),
         ]
         self.kpi_grid.set_stats(kpis)
@@ -778,6 +825,45 @@ class ReportsPage(ScrollPage):
         self.refresh()
         self.report_exported.emit("EXCEL", str(out))
         return out
+
+    def _sync_filter_bar_layout(self) -> None:
+        vw = self.scroll.viewport().width()
+        win = self.window()
+        win_w = win.width() if (win is not None and win is not self and win.width() > 0) else (vw + 248)
+        stacked = (0 < vw < 980) or (0 < win_w < 1260)
+        if stacked == self._filter_stacked:
+            return
+        self._filter_stacked = stacked
+        self._filter_top_grid.removeWidget(self._filter_inputs_holder)
+        self._filter_top_grid.removeWidget(self._filter_btns_holder)
+        self._signed_grid.removeWidget(self._signed_left_holder)
+        self._signed_grid.removeWidget(self._signed_right_holder)
+        if stacked:
+            self._filter_top_grid.addWidget(self._filter_inputs_holder, 0, 0)
+            self._filter_top_grid.addWidget(self._filter_btns_holder, 1, 0)
+            self._filter_top_grid.setColumnStretch(0, 1)
+            self._filter_top_grid.setColumnStretch(1, 0)
+            self._signed_grid.addWidget(self._signed_left_holder, 0, 0)
+            self._signed_grid.addWidget(self._signed_right_holder, 1, 0)
+            self._signed_grid.setColumnStretch(0, 1)
+            self._signed_grid.setColumnStretch(1, 0)
+        else:
+            self._filter_top_grid.addWidget(self._filter_inputs_holder, 0, 0)
+            self._filter_top_grid.addWidget(self._filter_btns_holder, 0, 1)
+            self._filter_top_grid.setColumnStretch(0, 1)
+            self._filter_top_grid.setColumnStretch(1, 0)
+            self._signed_grid.addWidget(self._signed_left_holder, 0, 0)
+            self._signed_grid.addWidget(self._signed_right_holder, 0, 1)
+            self._signed_grid.setColumnStretch(0, 1)
+            self._signed_grid.setColumnStretch(1, 0)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._sync_filter_bar_layout()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._sync_filter_bar_layout()
 
     def _on_export_signed_pdf_clicked(self) -> None:
         dec_id = self.signed_lot_combo.currentData()
