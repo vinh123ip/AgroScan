@@ -1705,28 +1705,32 @@ class PostgresRepository:
                 LEFT JOIN agroscan.users u ON u.id = a.actor_id
                 LEFT JOIN agroscan.lots l_direct
                     ON a.target_type = 'lot'
-                       AND a.target_key ~ '^-?[0-9]+$'
-                       AND l_direct.id = a.target_key::bigint
+                       AND l_direct.id = CASE
+                           WHEN a.target_key ~ '^-?[0-9]+$' AND length(a.target_key) <= 18 THEN a.target_key::bigint
+                       END
                 LEFT JOIN agroscan.orders o_direct ON o_direct.id = l_direct.order_id
                 LEFT JOIN agroscan.inspections i_direct
                     ON a.target_type = 'inspection'
-                       AND a.target_key ~ '^-?[0-9]+$'
-                       AND i_direct.id = a.target_key::bigint
+                       AND i_direct.id = CASE
+                           WHEN a.target_key ~ '^-?[0-9]+$' AND length(a.target_key) <= 18 THEN a.target_key::bigint
+                       END
                 LEFT JOIN agroscan.sample_selections s_insp ON s_insp.id = i_direct.selection_id
                 LEFT JOIN agroscan.boxes b_insp ON b_insp.id = s_insp.box_id
                 LEFT JOIN agroscan.lots l_insp ON l_insp.id = b_insp.lot_id
                 LEFT JOIN agroscan.orders o_insp ON o_insp.id = l_insp.order_id
                 LEFT JOIN agroscan.sample_selections s_direct
                     ON a.target_type = 'selection'
-                       AND a.target_key ~ '^-?[0-9]+$'
-                       AND s_direct.id = a.target_key::bigint
+                       AND s_direct.id = CASE
+                           WHEN a.target_key ~ '^-?[0-9]+$' AND length(a.target_key) <= 18 THEN a.target_key::bigint
+                       END
                 LEFT JOIN agroscan.boxes b_sel ON b_sel.id = s_direct.box_id
                 LEFT JOIN agroscan.lots l_sel ON l_sel.id = b_sel.lot_id
                 LEFT JOIN agroscan.orders o_sel ON o_sel.id = l_sel.order_id
                 LEFT JOIN agroscan.inspection_images im_direct
                     ON a.target_type = 'image'
-                       AND a.target_key ~ '^-?[0-9]+$'
-                       AND im_direct.id = a.target_key::bigint
+                       AND im_direct.id = CASE
+                           WHEN a.target_key ~ '^-?[0-9]+$' AND length(a.target_key) <= 18 THEN a.target_key::bigint
+                       END
                 LEFT JOIN agroscan.inspection_batches g_img ON g_img.id = im_direct.batch_id
                 LEFT JOIN agroscan.inspections i_img ON i_img.id = g_img.inspection_id
                 LEFT JOIN agroscan.sample_selections s_img ON s_img.id = i_img.selection_id
@@ -1735,14 +1739,16 @@ class PostgresRepository:
                 LEFT JOIN agroscan.orders o_img ON o_img.id = l_img.order_id
                 LEFT JOIN agroscan.lot_decisions d_direct
                     ON a.target_type = 'decision'
-                       AND a.target_key ~ '^-?[0-9]+$'
-                       AND d_direct.id = a.target_key::bigint
+                       AND d_direct.id = CASE
+                           WHEN a.target_key ~ '^-?[0-9]+$' AND length(a.target_key) <= 18 THEN a.target_key::bigint
+                       END
                 LEFT JOIN agroscan.lots l_dec ON l_dec.id = d_direct.lot_id
                 LEFT JOIN agroscan.orders o_dec ON o_dec.id = l_dec.order_id
                 LEFT JOIN agroscan.orders o_ord
                     ON a.target_type = 'order'
-                       AND a.target_key ~ '^-?[0-9]+$'
-                       AND o_ord.id = a.target_key::bigint
+                       AND o_ord.id = CASE
+                           WHEN a.target_key ~ '^-?[0-9]+$' AND length(a.target_key) <= 18 THEN a.target_key::bigint
+                       END
                 LEFT JOIN LATERAL (
                     SELECT id, lot_code FROM agroscan.lots
                     WHERE order_id = o_ord.id ORDER BY id LIMIT 1

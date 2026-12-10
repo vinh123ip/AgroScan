@@ -322,6 +322,22 @@ class TestVersionedHistoryAndAuditPostgres(unittest.TestCase):
                 [],
             )
 
+    def test_filter_audit_events_handles_non_numeric_target_key(self) -> None:
+        repo = PostgresRepository(self.config)
+        with self._isolated_writes(repo):
+            with repo._connection() as conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO agroscan.audit_logs (action, target_type, target_key, details)
+                    VALUES ('seed_loaded', 'lot', 'agroscan-v1.2-five-lots', '{"source": "regression_test"}'::jsonb)
+                    """
+                )
+            events = repo.filter_audit_events(requester_role=Role.ADMIN)
+            self.assertTrue(
+                any("agroscan-v1.2-five-lots" in ev.target_key for ev in events),
+                "Non-numeric target_key row should be returned without InvalidTextRepresentation",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
