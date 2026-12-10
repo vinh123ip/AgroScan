@@ -82,6 +82,30 @@ def _get_product_detectors(manifest: dict, product_code: str = "apple") -> dict:
     return detectors if isinstance(detectors, dict) else {}
 
 
+def build_detector_binding(
+    model_path: Path,
+    expected_sha: str,
+    product_code: str,
+    preset: str,
+    entry: dict,
+) -> tuple:
+    """Return canonical binding tuple tying an engine session to path, digest, and preset params."""
+    fill_raw = entry.get("letterbox_fill", [114, 114, 114])
+    fill = (int(fill_raw[0]), int(fill_raw[1]), int(fill_raw[2]))
+    classes = tuple(str(c) for c in entry.get("classes", [product_code]))
+    return (
+        str(model_path.resolve()),
+        str(expected_sha).strip().lower(),
+        str(product_code).strip().lower(),
+        str(preset).strip(),
+        float(entry.get("confidence", 0.25)),
+        float(entry.get("nms_iou", 0.55)),
+        int(entry.get("max_det", 1000)),
+        classes,
+        fill,
+    )
+
+
 def load_product_detector_preset(
     engine: YoloEngine,
     product_code: str = "apple",
@@ -129,6 +153,11 @@ def load_product_detector_preset(
     )
     if not ok:
         raise RuntimeError(f"Failed to load ONNX session for {model_path.name}")
+    setattr(
+        engine,
+        "_khang_loaded_binding",
+        build_detector_binding(model_path, actual_sha, normalized_product, preset, entry),
+    )
     return dict(entry, model_path=str(model_path), preset=preset, product=normalized_product)
 
 

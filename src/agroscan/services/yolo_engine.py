@@ -248,6 +248,7 @@ class YoloEngine:
         self._model_path: Optional[Path] = None
         self._model_class_count: Optional[int] = None
         self._is_baseline_model: bool = False
+        self._khang_loaded_binding: Optional[tuple] = None
         self._tracker = CentroidTracker()
         self._lock = QMutex()
 
@@ -277,6 +278,7 @@ class YoloEngine:
             self._model_path = None
             self._model_class_count = None
             self._is_baseline_model = False
+            self._khang_loaded_binding = None
             self._input_size = self.INPUT_SIZE
             self._tracker.reset()
 
@@ -378,6 +380,7 @@ class YoloEngine:
                 self._is_baseline_model = getattr(meta, "producer_name", "") == "agroscan-export-yolo"
             except Exception:
                 self._is_baseline_model = False
+            self._khang_loaded_binding = None
             self._tracker.reset()
             return True
 

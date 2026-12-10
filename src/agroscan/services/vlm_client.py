@@ -10,11 +10,14 @@ Supports:
 from __future__ import annotations
 
 import base64
+import ipaddress
 import json
+import os
 import socket
 import time
 from typing import Any, Optional, Union
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -45,6 +48,37 @@ from agroscan.services.vlm_config import (
 )
 
 DEFAULT_LM_STUDIO_MODEL = AUTO_MODEL_VALUE
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, f"Redirect blocked ({msg})", headers, fp)
+
+
+def _validate_local_endpoint_url(url: str) -> str:
+    parts = urllib.parse.urlsplit(url.strip())
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError(f"Unsupported VLM URL scheme (expected http/https): {url!r}")
+    if parts.username or parts.password:
+        raise ValueError("Embedded credentials are not permitted in VLM URL.")
+    host = (parts.hostname or "").strip().lower()
+    if not host:
+        raise ValueError("VLM URL is missing a valid hostname.")
+    if host == "localhost":
+        return url.strip()
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        ip_obj = None
+    if ip_obj is not None:
+        if ip_obj.is_loopback:
+            return url.strip()
+        allow_lan = os.environ.get("AGROSCAN_ALLOW_LAN_VLM", "").strip() == "1"
+        if allow_lan and ip_obj.is_private and not ip_obj.is_unspecified and not ip_obj.is_multicast:
+            return url.strip()
+    raise ValueError(
+        f"Refusing non-loopback VLM host {host!r} (local-only policy; set AGROSCAN_ALLOW_LAN_VLM=1 for private LAN)."
+    )
 
 
 def _extract_json_block(text: str) -> Optional[dict[str, Any]]:
@@ -133,18 +167,21 @@ def request_deep_analysis(
     settings: Optional[Union[AppSettings, ConnectionSettings]] = None,
     scenario: Optional[mock_ai.VlmScenario] = None,
     timeout_s: Optional[float] = None,
-    fallback_to_mock: bool = True,
+    fallback_to_mock: bool = False,
 ) -> VlmAnalysis:
     """Send an evidence image and detection context to Qwen-VL over HTTP POST."""
     # If the user explicitly selected an error simulation scenario in the UI combo box,
     # honor it directly so all 5 error states remain testable in Demo Mode.
     if scenario is not None and scenario != mock_ai.VlmScenario.NORMAL:
-        return mock_ai.simulate_deep_analysis(
+        res = mock_ai.simulate_deep_analysis(
             session=session,
             detection=detection,
             scenario=scenario,
             timeout_s=int(timeout_s or 10),
         )
+        res.backend = "mock_ai"
+        res.prompt_version = "mock_v1"
+        return res
 
     cfg = (
         settings.load()
@@ -155,6 +192,15 @@ def request_deep_analysis(
     vlm_cfg = resolve_vlm_config(cfg)
     endpoint_url, is_openai_chat = _build_analyze_url(cfg.ai_url)
     req_id = f"req-{session.session_id.lower()}-{uuid.uuid4().hex[:6]}"
+    try:
+        endpoint_url = _validate_local_endpoint_url(endpoint_url)
+    except ValueError as exc:
+        return VlmAnalysis.client_error(
+            VlmErrorCode.SERVICE_UNAVAILABLE,
+            str(exc),
+            retryable=False,
+            request_id=req_id,
+        )
     image_b64, image_mime = _encode_image_for_vlm(
         image,
         max_dim=vlm_cfg.max_image_dim,
@@ -213,14 +259,26 @@ def request_deep_analysis(
             rest_payload["model"] = model_id
         return rest_payload
 
+    resp_headers = None
+
     def _send(model_id: str) -> dict[str, Any]:
+        nonlocal resp_headers
         req = urllib.request.Request(
             endpoint_url,
             data=json.dumps(_build_payload(model_id)).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=effective_timeout) as resp:
+        if getattr(urllib.request.urlopen, "__module__", "") != "urllib.request":
+            open_fn = urllib.request.urlopen
+        else:
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}),
+                _NoRedirectHandler(),
+            )
+            open_fn = opener.open
+        with open_fn(req, timeout=effective_timeout) as resp:
+            resp_headers = getattr(resp, "headers", None)
             raw_text = resp.read().decode("utf-8")
             return json.loads(raw_text)
 
@@ -241,9 +299,12 @@ def request_deep_analysis(
                 raise
     except (socket.timeout, TimeoutError):
         if fallback_to_mock:
-            return mock_ai.simulate_deep_analysis(
+            res = mock_ai.simulate_deep_analysis(
                 session, detection, scenario=mock_ai.VlmScenario.NORMAL, timeout_s=int(effective_timeout)
             )
+            res.backend = "mock_ai"
+            res.prompt_version = "mock_v1"
+            return res
         return VlmAnalysis.client_error(
             VlmErrorCode.TIMEOUT,
             f"Qwen-VL server did not respond within {effective_timeout:.0f}s.",
@@ -252,19 +313,22 @@ def request_deep_analysis(
         )
     except (urllib.error.URLError, OSError) as exc:
         if fallback_to_mock:
-            return mock_ai.simulate_deep_analysis(
+            res = mock_ai.simulate_deep_analysis(
                 session, detection, scenario=mock_ai.VlmScenario.NORMAL, timeout_s=int(effective_timeout)
             )
+            res.backend = "mock_ai"
+            res.prompt_version = "mock_v1"
+            return res
         return VlmAnalysis.client_error(
             VlmErrorCode.SERVICE_UNAVAILABLE,
             f"Cannot reach Qwen-VL service at {endpoint_url} — {exc}",
             retryable=True,
             request_id=req_id,
         )
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         return VlmAnalysis.client_error(
             VlmErrorCode.INVALID_RESPONSE,
-            f"Qwen-VL service returned non-JSON response: {exc}",
+            f"Qwen-VL service returned non-JSON or invalid UTF-8 response: {exc}",
             retryable=True,
             request_id=req_id,
         )
@@ -283,6 +347,8 @@ def request_deep_analysis(
             findings = normalize_vlm_findings(findings)
             analysis = model_analysis(findings, req_id, str(decoded.get("model") or target_model),
                                       max(1, int((time.perf_counter() - started) * 1000)))
+            analysis.backend = "lm_studio_direct"
+            analysis.prompt_version = "lm_studio_direct_v1"
         else:
             analysis = parse_vlm_response(decoded)
             if (
@@ -296,12 +362,20 @@ def request_deep_analysis(
                     VlmErrorCode.TIMEOUT,
                 )
             ):
-                return mock_ai.simulate_deep_analysis(
+                res = mock_ai.simulate_deep_analysis(
                     session,
                     detection,
                     scenario=mock_ai.VlmScenario.NORMAL,
                     timeout_s=int(effective_timeout),
                 )
+                res.backend = "mock_ai"
+                res.prompt_version = "mock_v1"
+                return res
+            if resp_headers is not None:
+                backend_hdr = resp_headers.get("X-AgroScan-VLM-Backend")
+                prompt_hdr = resp_headers.get("X-AgroScan-VLM-Prompt-Version")
+                analysis.backend = str(backend_hdr).strip() if backend_hdr else None
+                analysis.prompt_version = str(prompt_hdr).strip() if prompt_hdr else None
         analysis.is_simulated = False
         return analysis
     except VlmSchemaError as exc:
@@ -336,7 +410,7 @@ class VlmAnalysisThread(QThread):
         image: Optional[QImage],
         settings: AppSettings,
         scenario: Optional[mock_ai.VlmScenario] = None,
-        *, fallback_to_mock: bool = True,
+        *, fallback_to_mock: bool = False,
     ) -> None:
         if self.isRunning():
             raise RuntimeError("An analysis request is already running.")
@@ -352,13 +426,20 @@ class VlmAnalysisThread(QThread):
     def run(self) -> None:
         if self._session is None or self._detection is None or self._settings is None:
             return
-        result = request_deep_analysis(
-            session=self._session,
-            detection=self._detection,
-            image=self._image,
-            settings=self._settings,
-            scenario=self._scenario,
-            timeout_s=self._settings.ai_timeout_s,
-            fallback_to_mock=self._fallback_to_mock,
-        )
+        try:
+            result = request_deep_analysis(
+                session=self._session,
+                detection=self._detection,
+                image=self._image,
+                settings=self._settings,
+                scenario=self._scenario,
+                timeout_s=self._settings.ai_timeout_s,
+                fallback_to_mock=self._fallback_to_mock,
+            )
+        except Exception as exc:
+            result = VlmAnalysis.client_error(
+                VlmErrorCode.INVALID_RESPONSE,
+                f"Unexpected VLM analysis client failure: {exc}",
+                retryable=True,
+            )
         self.analysis_completed.emit(self._token, result)

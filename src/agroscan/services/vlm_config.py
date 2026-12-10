@@ -21,8 +21,14 @@ from pathlib import Path
 import threading
 import time
 from typing import Any, Callable, Optional, Sequence
+import urllib.error
 import urllib.parse
 import urllib.request
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, f"Redirect blocked ({msg})", headers, fp)
 
 from agroscan.services.app_settings import AppSettings, ConnectionSettings
 from agroscan.services.database import parse_env_file
@@ -186,16 +192,29 @@ def clear_model_cache() -> None:
 
 
 def _default_open_for_url(url: str) -> Callable[..., Any]:
-    host = (urllib.parse.urlsplit(url).hostname or "").strip().lower()
+    parts = urllib.parse.urlsplit(url.strip())
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError(f"Unsupported VLM URL scheme: {url!r}")
+    if parts.username or parts.password:
+        raise ValueError("Embedded credentials are not permitted in VLM URL.")
+    host = (parts.hostname or "").strip().lower()
     is_loopback = host == "localhost"
     if not is_loopback and host:
         try:
-            is_loopback = ipaddress.ip_address(host).is_loopback
+            ip_obj = ipaddress.ip_address(host)
         except ValueError:
-            is_loopback = False
+            ip_obj = None
+        if ip_obj is not None:
+            is_loopback = ip_obj.is_loopback
+            if not is_loopback:
+                allow_lan = os.environ.get("AGROSCAN_ALLOW_LAN_VLM", "").strip() == "1"
+                if allow_lan and ip_obj.is_private and not ip_obj.is_unspecified and not ip_obj.is_multicast:
+                    return urllib.request.build_opener(_NoRedirectHandler()).open
     if is_loopback:
-        return urllib.request.build_opener(urllib.request.ProxyHandler({})).open
-    return urllib.request.urlopen
+        if getattr(urllib.request.urlopen, "__module__", "") != "urllib.request":
+            return urllib.request.urlopen
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler()).open
+    raise ValueError(f"Refusing non-loopback VLM host {host!r} for model discovery.")
 
 
 def discover_lm_studio_model(
@@ -216,8 +235,8 @@ def discover_lm_studio_model(
             if cached is not None and (now - cached[0]) <= cache_ttl_s:
                 return pick_lm_studio_vision_model(cached[1], preferred)
 
-    opener = open_request or _default_open_for_url(models_url)
     try:
+        opener = open_request or _default_open_for_url(models_url)
         req = urllib.request.Request(models_url, method="GET")
         with opener(req, timeout=3.0) as resp:
             body = json.loads(resp.read(200_000).decode("utf-8"))
