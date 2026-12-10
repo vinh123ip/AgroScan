@@ -804,8 +804,8 @@ class LiveInspectionPage(QWidget):
     def _build_side_panel(self) -> QWidget:
         panel = QWidget()
         panel.setObjectName("ScrollContent")
-        panel.setMinimumWidth(276)
-        panel.setMaximumWidth(328)
+        panel.setMinimumWidth(300)
+        panel.setMaximumWidth(400)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
@@ -935,11 +935,30 @@ class LiveInspectionPage(QWidget):
 
         # Deep analysis (VLM Result Panel, schema 1.0)
         self.deep_card = SectionCard("Deep Analysis")
+        self.deep_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self.deep_suggestion = QLabel("▲  Low detection confidence — deep analysis recommended.")
         self.deep_suggestion.setObjectName("WarningNote")
         self.deep_suggestion.setWordWrap(True)
         self.deep_suggestion.setVisible(False)
+        self._vlm_expanded = False
         self.vlm_panel = VlmResultPanel()
+        self.vlm_scroll = QScrollArea()
+        self.vlm_scroll.setObjectName("VlmScrollArea")
+        self.vlm_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.vlm_scroll.setWidgetResizable(True)
+        self.vlm_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.vlm_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.vlm_scroll.setStyleSheet(
+            "QScrollArea#VlmScrollArea { background: transparent; border: none; } "
+            "QScrollArea#VlmScrollArea > QWidget > QWidget { background: transparent; }"
+        )
+        self.vlm_scroll.setMinimumHeight(96)
+        self.vlm_scroll.setMaximumHeight(340)
+        self.vlm_scroll.setWidget(self.vlm_panel)
+        self.btn_vlm_more = QPushButton("Show more")
+        self.btn_vlm_more.setObjectName("LinkButton")
+        self.btn_vlm_more.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_vlm_more.clicked.connect(self._toggle_vlm_expand)
         self.scenario_widget = QWidget()
         scenario_row = QVBoxLayout(self.scenario_widget)
         scenario_row.setContentsMargins(0, 2, 0, 0)
@@ -962,10 +981,12 @@ class LiveInspectionPage(QWidget):
             self.scenario_combo.addItem(scenario.value, userData=scenario)
         scenario_row.addWidget(scenario_label)
         scenario_row.addWidget(self.scenario_combo)
-        self.scenario_widget.setVisible(self._demo)
         self.deep_card.body.addWidget(self.deep_suggestion)
-        self.deep_card.body.addWidget(self.vlm_panel)
+        self.deep_card.body.addWidget(self.vlm_scroll)
+        self.deep_card.body.addWidget(self.btn_vlm_more, 0, Qt.AlignmentFlag.AlignLeft)
+        self.btn_vlm_more.setVisible(False)
         self.deep_card.body.addWidget(self.scenario_widget)
+        self.scenario_widget.setVisible(self._demo)
         layout.addWidget(self.deep_card)
         layout.addStretch(1)
         return panel
@@ -2390,6 +2411,42 @@ class LiveInspectionPage(QWidget):
             return DetectionResult(total_objects=20, class_counts=counts, mean_confidence=0.95)
         return mock_ai.simulate_detection(self._session.product)
 
+    def _toggle_vlm_expand(self) -> None:
+        self._vlm_expanded = not self._vlm_expanded
+        self._sync_vlm_scroll_box()
+
+    def _sync_vlm_scroll_box(self) -> None:
+        """Keep Deep Analysis compact by default; Show more enables scrolling for long output."""
+        collapsed_h = 340
+        expanded_h = 480
+        has_result = self.vlm_panel.state in ("result", "error")
+        if not has_result:
+            self._vlm_expanded = False
+            self.vlm_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.vlm_scroll.setMinimumHeight(80)
+            self.vlm_scroll.setMaximumHeight(180)
+            self.btn_vlm_more.setVisible(False)
+            self.vlm_scroll.verticalScrollBar().setValue(0)
+            return
+
+        content_h = self.vlm_panel.sizeHint().height()
+        needs_more = content_h > collapsed_h
+        if self._vlm_expanded and needs_more:
+            self.vlm_scroll.setMinimumHeight(min(content_h, expanded_h))
+            self.vlm_scroll.setMaximumHeight(expanded_h)
+            self.vlm_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            self.btn_vlm_more.setText("Show less")
+            self.btn_vlm_more.setVisible(True)
+        else:
+            self._vlm_expanded = False
+            target_h = min(max(content_h, 140), collapsed_h)
+            self.vlm_scroll.setMinimumHeight(target_h)
+            self.vlm_scroll.setMaximumHeight(collapsed_h)
+            self.vlm_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.vlm_scroll.verticalScrollBar().setValue(0)
+            self.btn_vlm_more.setText("Show more")
+            self.btn_vlm_more.setVisible(needs_more)
+
     def _on_deep_analysis(self) -> None:
         if self._session is None or self._detection is None:
             self.show_error("Capture an evidence image before requesting deep analysis.")
@@ -2400,6 +2457,7 @@ class LiveInspectionPage(QWidget):
         self.btn_deep.setEnabled(False)
         self.btn_deep.setText("Analyzing…")
         self.vlm_panel.set_loading()
+        self._sync_vlm_scroll_box()
         original = load_evidence_qimage(self._evidence[-1], settings=self._settings)
         if original is None:
             self._on_cancel_deep_analysis()
@@ -2423,6 +2481,7 @@ class LiveInspectionPage(QWidget):
             self.vlm_panel.set_analysis(self._deep_analysis, self._expected_label_values())
         else:
             self.vlm_panel.set_idle("Deep analysis cancelled. Press Deep Analysis to try again.")
+        self._sync_vlm_scroll_box()
 
     def _on_deep_analysis_done(self, token: int, result: VlmAnalysis) -> None:
         if token != self._analysis_token:
@@ -2434,6 +2493,8 @@ class LiveInspectionPage(QWidget):
             return
         self._deep_analysis = None if result.is_error else result
         self.vlm_panel.set_analysis(result, self._expected_label_values())
+        self._vlm_expanded = False
+        self._sync_vlm_scroll_box()
         if result.is_error and result.error is not None:
             self.set_retryable_error(
                 f"[{result.error.code.value}] {result.error.message}",
@@ -2596,8 +2657,8 @@ class LiveInspectionPage(QWidget):
             self._body_grid.addWidget(self._side_panel_widget, 0, 1)
             self._body_grid.setColumnStretch(0, 1)
             self._body_grid.setColumnStretch(1, 0)
-            self._side_panel_widget.setMinimumWidth(276)
-            self._side_panel_widget.setMaximumWidth(328)
+            self._side_panel_widget.setMinimumWidth(300)
+            self._side_panel_widget.setMaximumWidth(400)
             self.camera_stack.setMinimumHeight(256)
             self.sim_frame_label.setMinimumHeight(256)
             self.nc_icon.setVisible(True)

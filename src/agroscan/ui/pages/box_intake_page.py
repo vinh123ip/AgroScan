@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 
 from agroscan.models.inspection_models import (
     BoxCode,
+    InspectionRecord,
     InspectionSession,
     Order,
     ReviewerDecision,
@@ -709,8 +710,8 @@ class BoxIntakePage(ScrollPage):
         self.btn_qr_preview.setFixedHeight(40)
         self.btn_qr_preview.setMinimumWidth(104)
         self.btn_qr_preview.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_qr_preview.setVisible(self._is_demo)
         qr_btns_row.addWidget(self.btn_qr_preview)
+        self.btn_qr_preview.setVisible(self._is_demo)
 
         self._search_grid.addWidget(self._search_input_group, 0, 0)
         self._search_grid.addWidget(self._search_qr_group, 0, 1)
@@ -883,6 +884,13 @@ class BoxIntakePage(ScrollPage):
         self.body.addStretch()
 
     def _connect_signals(self) -> None:
+        self._orders_cache: Optional[dict[str, Order]] = None
+        self._orders_cache_ts: float = 0.0
+        self._order_suggest_timer = QTimer(self)
+        self._order_suggest_timer.setSingleShot(True)
+        self._order_suggest_timer.setInterval(150)
+        self._order_suggest_timer.timeout.connect(self._flush_order_suggestions)
+
         self.btn_continue_inspecting.clicked.connect(self.continue_inspecting_requested)
         self.order_code_field.returnPressed.connect(self._on_find_order_clicked)
         self.order_code_field.textChanged.connect(self._on_order_field_edited)
@@ -908,6 +916,14 @@ class BoxIntakePage(ScrollPage):
     # Prefix Order Autocomplete Logic & Event Filter
     # ------------------------------------------------------------------
 
+    def _get_orders(self, *, force_refresh: bool = False) -> dict[str, Order]:
+        """Return orders using a short-lived cache so typing in the search box never stalls on DB."""
+        now = time.monotonic()
+        if force_refresh or self._orders_cache is None or (now - self._orders_cache_ts) > 5.0:
+            self._orders_cache = self._repo.orders
+            self._orders_cache_ts = now
+        return self._orders_cache
+
     def suggest_orders(self, query: object, *, limit: int = 8) -> list[Order]:
         """Return prefix-matched orders ranked across case, accents, leading zeros, and separators."""
         if limit <= 0:
@@ -915,7 +931,8 @@ class BoxIntakePage(ScrollPage):
         cleaned = _strip_invisible(query)
         if not cleaned or len(cleaned) > 128:
             return []
-        if _looks_like_box_qr_payload(cleaned, self._repo.orders):
+        orders = self._get_orders()
+        if _looks_like_box_qr_payload(cleaned, orders):
             return []
 
         q = normalize_order_query(cleaned)
@@ -926,7 +943,7 @@ class BoxIntakePage(ScrollPage):
             return []
 
         unique_orders: dict[str, Order] = {}
-        for order in self._repo.orders.values():
+        for order in orders.values():
             norm_code = normalize_order_query(order.order_code)
             if norm_code and norm_code not in unique_orders:
                 unique_orders[norm_code] = order
@@ -940,6 +957,7 @@ class BoxIntakePage(ScrollPage):
         tier_zero_compressed: list[Order] = []
         tier_alnum_prefix: list[Order] = []
         tier_numeric_prefix: list[Order] = []
+        tier_meta_match: list[Order] = []
 
         for order in all_orders:
             code_up = normalize_order_query(order.order_code)
@@ -969,6 +987,16 @@ class BoxIntakePage(ScrollPage):
                     digits_no_zero = digits.lstrip("0") or digits
                     if digits.startswith(q) or digits_no_zero.startswith(q):
                         tier_numeric_prefix.append(order)
+                        continue
+
+            meta_haystack = " ".join((
+                normalize_order_query(order.product.name),
+                normalize_order_query(order.product.code),
+                normalize_order_query(order.supplier),
+                code_up,
+            ))
+            if q in meta_haystack:
+                tier_meta_match.append(order)
 
         combined = (
             tier_exact
@@ -976,6 +1004,7 @@ class BoxIntakePage(ScrollPage):
             + tier_zero_compressed
             + tier_alnum_prefix
             + tier_numeric_prefix
+            + tier_meta_match
         )
         return combined[:limit]
 
@@ -1038,7 +1067,16 @@ class BoxIntakePage(ScrollPage):
         if self._setting_order_text:
             return
         self._hide_error()
-        matches = self.suggest_orders(text)
+        if not _strip_invisible(text):
+            self._order_suggest_timer.stop()
+            self._suggest_popup.hide()
+            return
+        self._order_suggest_timer.start()
+
+    def _flush_order_suggestions(self) -> None:
+        if not self.order_code_field.hasFocus():
+            return
+        matches = self.suggest_orders(self.order_code_field.text())
         if matches:
             self._suggest_popup.show_suggestions(matches)
         else:
@@ -1173,8 +1211,9 @@ class BoxIntakePage(ScrollPage):
             self._render_order_card(self._order)
 
     def refresh_catalog_data(self) -> None:
+        orders = self._get_orders(force_refresh=True)
         if self._order is not None:
-            refreshed = _find_exact_order(self._repo.orders, self._order.order_code)
+            refreshed = _find_exact_order(orders, self._order.order_code)
             if refreshed is not None:
                 self._order = refreshed
                 self._render_order_card(refreshed)
@@ -1187,19 +1226,20 @@ class BoxIntakePage(ScrollPage):
             self._show_error(tr("intake.err_empty_order"), code="ERR_EMPTY_CODE")
             return False
 
+        orders = self._repo.orders
         # Shortcut: if operator scanned a crate's QR into the Order search field, auto-fill & load Order!
-        if _looks_like_box_qr_payload(cleaned, self._repo.orders):
+        if _looks_like_box_qr_payload(cleaned, orders):
             return self.load_code(cleaned, auto_open_session=False)
 
         raw = normalize_order_query(cleaned)
-        order = _find_exact_order(self._repo.orders, raw)
+        order = _find_exact_order(orders, raw)
         if order is None:
             # Check unique separator-agnostic exact match (e.g. "dh-101" -> "DH101")
             raw_alnum = _NON_ALNUM_RE.sub("", raw)
             if raw_alnum:
                 alnum_exact = [
                     o
-                    for o in self._repo.orders.values()
+                    for o in orders.values()
                     if _NON_ALNUM_RE.sub("", normalize_order_query(o.order_code)) == raw_alnum
                 ]
                 if len(alnum_exact) == 1:
@@ -1210,7 +1250,7 @@ class BoxIntakePage(ScrollPage):
             if len(matches) == 1:
                 order = matches[0]
             else:
-                avail = ", ".join(sorted(o.order_code for o in self._repo.orders.values())) or "—"
+                avail = ", ".join(sorted(o.order_code for o in orders.values())) or "—"
                 self._show_error(
                     tr("intake.err_order_not_found", code=raw or cleaned, avail=avail),
                     code="ERR_ORDER_NOT_FOUND",
@@ -1338,9 +1378,27 @@ class BoxIntakePage(ScrollPage):
         if not same_order:
             self.order_context_changed.emit()
 
-    def _box_state_info(self, order: Order, box_code: BoxCode) -> tuple[str, str, bool, bool]:
+    def _records_by_box_for_order(self, order: Order) -> dict[BoxCode, list[InspectionRecord]]:
+        """Fetch records once and group them by ``BoxCode`` for ``order`` to avoid N+1 DB queries."""
+        grouped: dict[BoxCode, list[InspectionRecord]] = {}
+        for record in self._repo.records:
+            if record.session.order.order_code == order.order_code:
+                grouped.setdefault(record.session.box_code, []).append(record)
+        return grouped
+
+    def _box_state_info(
+        self,
+        order: Order,
+        box_code: BoxCode,
+        *,
+        records_by_box: Optional[dict[BoxCode, list[InspectionRecord]]] = None,
+    ) -> tuple[str, str, bool, bool]:
         """Return ``(state_key, session_id_text, has_history, can_start)`` for ``box_code``."""
-        prior = self._repo.records_for_box(box_code)
+        prior = (
+            records_by_box.get(box_code, [])
+            if records_by_box is not None
+            else self._repo.records_for_box(box_code)
+        )
         has_history = len(prior) > 0
         is_sampled = order.sampled_boxes is None or box_code.box_number in order.sampled_boxes
 
@@ -1405,10 +1463,13 @@ class BoxIntakePage(ScrollPage):
 
         total = max(1, order.total_boxes)
         visible_count = total if self._show_all_boxes else min(total, self._INITIAL_VISIBLE_BOXES)
+        records_by_box = self._records_by_box_for_order(order)
 
         for box_no in range(1, visible_count + 1):
             bc = BoxCode(order.order_code, box_no, total)
-            state_key, sid_txt, has_hist, can_start = self._box_state_info(order, bc)
+            state_key, sid_txt, has_hist, can_start = self._box_state_info(
+                order, bc, records_by_box=records_by_box
+            )
             is_scanned = self._scanned_box_code is not None and self._scanned_box_code == bc
             is_active_row = self._active_session is not None and self._active_session.box_code == bc
             row_widget = _BoxRowWidget(
@@ -1457,17 +1518,18 @@ class BoxIntakePage(ScrollPage):
     def _on_find_order_clicked(self) -> None:
         text = self.order_code_field.text()
         cleaned = _strip_invisible(text)
-        if (
-            cleaned
-            and not _looks_like_box_qr_payload(cleaned, self._repo.orders)
-            and _find_exact_order(self._repo.orders, cleaned) is None
-        ):
-            matches = self.suggest_orders(cleaned)
-            if len(matches) > 1 and self.isVisible():
-                self._hide_error()
-                self.order_code_field.setFocus()
-                self._suggest_popup.show_suggestions(matches)
-                return
+        if cleaned:
+            orders = self._repo.orders
+            if (
+                not _looks_like_box_qr_payload(cleaned, orders)
+                and _find_exact_order(orders, cleaned) is None
+            ):
+                matches = self.suggest_orders(cleaned)
+                if len(matches) > 1 and self.isVisible():
+                    self._hide_error()
+                    self.order_code_field.setFocus()
+                    self._suggest_popup.show_suggestions(matches)
+                    return
         self._suggest_popup.hide()
         self.load_order(text)
 
@@ -1502,8 +1564,13 @@ class BoxIntakePage(ScrollPage):
         order = self._order
         if order is None or not order.sampled_boxes:
             return False
+        records_by_box = self._records_by_box_for_order(order)
         for number in order.sampled_boxes:
-            state = self._box_state_info(order, BoxCode(order.order_code, number, order.total_boxes))[0]
+            state = self._box_state_info(
+                order,
+                BoxCode(order.order_code, number, order.total_boxes),
+                records_by_box=records_by_box,
+            )[0]
             if state in ("uninspected", "reinspect", "in_progress", "draft_locked"):
                 return False
         return True

@@ -1,8 +1,12 @@
 from typing import Optional
 
-from PySide6.QtCore import QPoint, QRectF, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
+    QAbstractScrollArea,
+    QAbstractSpinBox,
+    QApplication,
+    QComboBox,
     QDialog,
     QFrame,
     QGridLayout,
@@ -11,6 +15,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSlider,
     QToolTip,
     QVBoxLayout,
     QWidget,
@@ -367,3 +372,77 @@ def make_hint(text: str, object_name: str = "HintLabel") -> QLabel:
     label.setObjectName(object_name)
     label.setWordWrap(True)
     return label
+
+
+class NoWheelValueChangeFilter(QObject):
+    """Block mouse-wheel value/category changes on combos, spinboxes and sliders,
+    while always keeping page scrolling active (even when a combobox dropdown is open)."""
+
+    @staticmethod
+    def _find_scroll_area(widget: Optional[QWidget]) -> Optional[QAbstractScrollArea]:
+        parent = widget.parentWidget() if widget is not None else None
+        fallback_scroll: Optional[QAbstractScrollArea] = None
+        while parent is not None:
+            if isinstance(parent, QAbstractScrollArea):
+                if fallback_scroll is None:
+                    fallback_scroll = parent
+                vbar = parent.verticalScrollBar()
+                if vbar is not None and vbar.maximum() > vbar.minimum():
+                    return parent
+            parent = parent.parentWidget()
+        return fallback_scroll
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 — Qt override
+        if event.type() == QEvent.Type.Wheel:
+            # 1. If a QComboBox dropdown popup is open, forward wheel to the enclosing page scroll area
+            #    so page scrolling keeps working instead of being locked by Qt's modal popup grab.
+            popup = QApplication.activePopupWidget()
+            if popup is not None and isinstance(popup.parentWidget(), QComboBox):
+                combo = popup.parentWidget()
+                scroll: Optional[QAbstractScrollArea] = None
+                if hasattr(event, "globalPosition"):
+                    gpos = event.globalPosition().toPoint()
+                    under = QApplication.widgetAt(gpos)
+                    if under is not None and not popup.isAncestorOf(under) and under is not popup:
+                        scroll = (
+                            under
+                            if isinstance(under, QAbstractScrollArea)
+                            else self._find_scroll_area(under)
+                        )
+                if scroll is None:
+                    scroll = self._find_scroll_area(combo)
+                if scroll is not None and scroll.viewport() is not None and watched is not scroll.viewport():
+                    event.ignore()
+                    before = combo.mapToGlobal(QPoint(0, 0))
+                    QApplication.sendEvent(scroll.viewport(), event)
+                    after = combo.mapToGlobal(QPoint(0, 0))
+                    delta = after - before
+                    if not delta.isNull():
+                        popup.move(popup.pos() + delta)
+                    return True
+                if scroll is None or watched is not scroll.viewport():
+                    event.ignore()
+                    return True
+
+            # 2. Block wheel value/category changes on closed combos, spinboxes, and sliders.
+            if isinstance(watched, (QComboBox, QAbstractSpinBox, QSlider)):
+                event.ignore()
+                scroll = self._find_scroll_area(watched)
+                if scroll is not None and scroll.viewport() is not None:
+                    QApplication.sendEvent(scroll.viewport(), event)
+                return True
+        return super().eventFilter(watched, event)
+
+
+def install_no_wheel_filter(app: Optional[QApplication] = None) -> Optional[NoWheelValueChangeFilter]:
+    """Install ``NoWheelValueChangeFilter`` once on the running ``QApplication``."""
+    target = app or QApplication.instance()
+    if not isinstance(target, QApplication):
+        return None
+    existing = getattr(target, "_agroscan_no_wheel_filter", None)
+    if isinstance(existing, NoWheelValueChangeFilter):
+        return existing
+    flt = NoWheelValueChangeFilter(target)
+    target.installEventFilter(flt)
+    setattr(target, "_agroscan_no_wheel_filter", flt)
+    return flt

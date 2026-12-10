@@ -292,14 +292,31 @@ class PostgresRepository:
     def orders_for_product(self, code: str) -> list[Order]:
         return [order for order in self.orders.values() if order.product.code == code]
 
-    def save_product(self, product: Product, original_code: Optional[str] = None) -> Product:
+    def save_product(
+        self,
+        product: Product,
+        original_code: Optional[str] = None,
+        *,
+        product_form: str = "fresh_whole",
+        source_edition: str = "AgroScan Workstation ",
+        approve: bool = False,
+    ) -> Product:
         original = (original_code or product.code).upper()
         errors = validate_product(product, [p.code for p in self.products if p.code != original])
         if errors:
             raise ValueError("\n".join(errors))
+        clean_form = (product_form or "").strip() or "fresh_whole"
+        clean_edition = (source_edition or "").strip() or "AgroScan Workstation v1.2"
+        if approve and not product.criteria:
+            raise ValueError("Approval requires at least one quality rule.")
         detector = {key: getattr(product, key) for key in (
             "model_file", "detect_classes", "min_objects", "min_confidence"
         )}
+        applicability = {
+            "form": clean_form,
+            "source_edition": clean_edition,
+            "workstation_detector": detector,
+        }
         with self._connection() as conn, conn.cursor() as cur:
             cur.execute("SELECT id, code FROM agroscan.products WHERE upper(code)=%s FOR UPDATE", (original,))
             row = cur.fetchone()
@@ -317,21 +334,106 @@ class PostgresRepository:
             cur.execute("""
                 INSERT INTO agroscan.inspection_profiles
                     (product_id, version, reference, applicability)
-                SELECT %s, coalesce(max(version),0)+1, 'Workstation draft', %s
+                SELECT %s, coalesce(max(version),0)+1, %s, %s
                 FROM agroscan.inspection_profiles WHERE product_id=%s
                 RETURNING id
-            """, (product_id, Json({"workstation_detector": detector}), product_id))
+            """, (product_id, clean_edition, Json(applicability), product_id))
             profile_id = cur.fetchone()[0]
             cur.executemany("""
                 INSERT INTO agroscan.quality_rules
                     (profile_id, code, rule_type, operator, limit_ratio, source_clause)
-                VALUES (%s,%s,%s,%s,%s,'Workstation draft')
+                VALUES (%s,%s,%s,%s,%s,%s)
             """, [
                 (profile_id, c.defect_class, "exclusion" if c.is_critical else "ratio",
-                 None if c.is_critical else c.operator, None if c.is_critical else c.max_ratio)
+                 None if c.is_critical else c.operator, None if c.is_critical else c.max_ratio,
+                 clean_edition)
                 for c in product.criteria
             ])
+            if approve:
+                try:
+                    cur.execute(
+                        "UPDATE agroscan.inspection_profiles SET approved=TRUE WHERE id=%s",
+                        (profile_id,),
+                    )
+                except psycopg2.Error as exc:
+                    if exc.pgcode == "42501":
+                        raise ValueError(
+                            "Database role lacks permission to approve profiles. "
+                            "Re-run scripts/db_v1_2/03_grant_app.sql."
+                        ) from exc
+                    raise ValueError(exc.diag.message_primary or str(exc)) from exc
         return product
+
+    def product_profile_metadata(self, code: str) -> dict:
+        """Return approval status and metadata for the latest inspection profile of ``code``."""
+        with self._connection() as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT f.approved,
+                       coalesce(f.applicability->>'form', ''),
+                       coalesce(f.applicability->>'source_edition', ''),
+                       (SELECT count(*) FROM agroscan.quality_rules q WHERE q.profile_id = f.id)
+                FROM agroscan.products p
+                JOIN agroscan.inspection_profiles f ON f.product_id = p.id
+                WHERE upper(p.code) = %s AND f.retired_at IS NULL
+                ORDER BY f.approved DESC, f.version DESC
+                LIMIT 1
+            """, (code.upper(),))
+            row = cur.fetchone()
+        if not row:
+            return {"approved": False, "form": "fresh_whole", "source_edition": "AgroScan Workstation v1.2", "rule_count": 0}
+        return {
+            "approved": bool(row[0]),
+            "form": row[1] or "fresh_whole",
+            "source_edition": row[2] or "AgroScan Workstation v1.2",
+            "rule_count": int(row[3] or 0),
+        }
+
+    def approve_product_profile(
+        self,
+        code: str,
+        *,
+        product_form: str = "",
+        source_edition: str = "",
+    ) -> None:
+        """Approve the latest draft inspection profile for ``code`` so orders can be imported."""
+        with self._connection() as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT f.id, f.approved, f.applicability,
+                       (SELECT count(*) FROM agroscan.quality_rules q WHERE q.profile_id = f.id)
+                FROM agroscan.products p
+                JOIN agroscan.inspection_profiles f ON f.product_id = p.id
+                WHERE upper(p.code) = %s AND f.retired_at IS NULL
+                ORDER BY f.version DESC
+                LIMIT 1
+                FOR UPDATE OF f
+            """, (code.upper(),))
+            row = cur.fetchone()
+            if not row:
+                raise ValueError(f"Product {code} has no active inspection profile.")
+            profile_id, already_approved, applicability, rule_count = row
+            if already_approved:
+                return
+            if int(rule_count or 0) <= 0:
+                raise ValueError("Approval requires at least one quality rule.")
+            app_dict = dict(applicability or {})
+            clean_form = (product_form or app_dict.get("form") or "").strip() or "fresh_whole"
+            clean_edition = (
+                source_edition or app_dict.get("source_edition") or ""
+            ).strip() or "AgroScan Workstation v1.2"
+            app_dict["form"] = clean_form
+            app_dict["source_edition"] = clean_edition
+            try:
+                cur.execute(
+                    "UPDATE agroscan.inspection_profiles SET applicability=%s, approved=TRUE WHERE id=%s",
+                    (Json(app_dict), profile_id),
+                )
+            except psycopg2.Error as exc:
+                if exc.pgcode == "42501":
+                    raise ValueError(
+                        "Database role lacks permission to approve profiles. "
+                        "Re-run scripts/db_v1_2/03_grant_app.sql."
+                    ) from exc
+                raise ValueError(exc.diag.message_primary or str(exc)) from exc
 
     def delete_product(self, code: str) -> None:
         with self._connection() as conn, conn.cursor() as cur:
@@ -701,7 +803,8 @@ class PostgresRepository:
             result = result or {}
             evaluation = QualityAssessmentResult(
                 _RECOMMENDATION.get(result.get("outcome"), AiRecommendation.NEEDS_REVIEW),
-                [], {key: float(ratio) for key, ratio in ratios.items() if ratio is not None},
+                self._extract_reasons(result),
+                {key: float(ratio) for key, ratio in ratios.items() if ratio is not None},
                 bool(demo),
             )
             decision = None
@@ -892,16 +995,19 @@ class PostgresRepository:
             for index, unit in enumerate(count.units, 1):
                 findings = []
                 for rule in product.criteria:
-                    if trusted and unit.confidence >= product.min_confidence and unit.label == rule.defect_class:
-                        assessment = "present"
+                    if trusted and unit.confidence >= product.min_confidence:
+                        assessment = "present" if unit.label == rule.defect_class else "absent"
                     else:
                         assessment = "uncertain"
                     findings.append({
                         "code": rule.defect_class, "assessment": assessment,
                         "detail": f"Detector class: {unit.label}, confidence: {unit.confidence:.3f}.",
                     })
-                warning = "red" if any(f["assessment"] == "present" for f in findings) else "yellow"
-                if not product.criteria:
+                if any(f["assessment"] == "present" for f in findings):
+                    warning = "red"
+                elif any(f["assessment"] == "uncertain" for f in findings):
+                    warning = "yellow"
+                else:
                     warning = "green"
                 observations.append((
                     batch, count_image_id, index, unit.x, unit.y, unit.width, unit.height, Json(findings), warning,
@@ -916,7 +1022,44 @@ class PostgresRepository:
         return sorted(batch_ids), dict(total_classes), mean_conf, total_units
 
     @staticmethod
-    def _machine_result(cur, inspection_id, classes, confidence, denominator, too_few):
+    def _extract_reasons(result: dict) -> list[str]:
+        """Return stored assessment reasons, or derive concise fallbacks from DB fields."""
+        stored = [str(r).strip() for r in (result.get("reasons") or []) if str(r).strip()]
+        if stored:
+            return stored
+        fallback: list[str] = []
+        for ex in result.get("exclusions") or []:
+            if ex.get("present"):
+                fallback.append(f"Critical defect detected: {ex.get('code', 'unknown')}.")
+        for comp in result.get("comparisons") or []:
+            ratio = float(comp.get("ratio", 0.0))
+            limit = float(comp.get("limit_ratio", 0.0))
+            op = comp.get("operator", "gt")
+            exceeded = ratio > limit if op == "gt" else ratio >= limit
+            if exceeded:
+                fallback.append(
+                    f"{str(comp.get('code', 'defect')).capitalize()} ratio {ratio:.0%} exceeds limit {limit:.0%}."
+                )
+        if not fallback:
+            outcome = result.get("outcome")
+            if outcome == "conforming":
+                fallback.append("All defect ratios are within limits.")
+            elif outcome == "needs_review":
+                fallback.append("Uncertain model findings require human review.")
+        return fallback
+
+    @staticmethod
+    def _machine_result(
+        cur,
+        inspection_id,
+        classes,
+        confidence,
+        denominator,
+        too_few,
+        *,
+        min_confidence: float = 0.0,
+        min_objects: int = 1,
+    ):
         cur.execute("""
             SELECT code,rule_type,operator,limit_ratio,machine_affected,
                    CASE WHEN rule_type='exclusion' THEN machine_affected>0
@@ -924,21 +1067,62 @@ class PostgresRepository:
                         ELSE machine_affected>=limit_ratio*denominator END
             FROM agroscan.box_rule_counts WHERE inspection_id=%s ORDER BY code
         """, (inspection_id,))
-        comparisons, exclusions = [], []
+        comparisons, exclusions, reasons = [], [], []
         violated = False
         for code, rule_type, operator, limit, affected, exceeds in cur.fetchall():
-            violated |= bool(exceeds)
+            exceeds_bool = bool(exceeds)
+            violated |= exceeds_bool
             if rule_type == "exclusion":
-                exclusions.append({"code": code, "present": bool(exceeds)})
+                exclusions.append({"code": code, "present": exceeds_bool})
+                if exceeds_bool:
+                    reasons.append(f"Critical defect detected: {code} ({affected}).")
             else:
+                ratio = affected / denominator if denominator else 0.0
                 comparisons.append({
                     "code": code, "affected": affected, "operator": operator,
-                    "limit_ratio": float(limit), "ratio": affected / denominator,
+                    "limit_ratio": float(limit), "ratio": ratio,
                 })
+                if exceeds_bool:
+                    reasons.append(
+                        f"{code.capitalize()} ratio {ratio:.0%} exceeds limit {float(limit):.0%}."
+                    )
+        cur.execute("""
+            SELECT EXISTS (
+                SELECT FROM agroscan.inspection_batches g
+                JOIN agroscan.observed_products o ON o.batch_id = g.id
+                WHERE g.inspection_id = %s AND o.counted AND (
+                    o.ai_findings @> '[{"assessment":"uncertain"}]'
+                    OR jsonb_array_length(o.ai_findings) <> (
+                        SELECT count(*) FROM agroscan.box_rule_counts r
+                        WHERE r.inspection_id = %s
+                    )
+                )
+            )
+        """, (inspection_id, inspection_id))
+        unresolved = bool(cur.fetchone()[0])
+        low_conf = float(confidence) < float(min_confidence)
+
+        if violated and not too_few:
+            outcome = "nonconforming"
+        elif too_few:
+            outcome = "needs_review"
+            reasons.append(f"Only {denominator} objects detected (minimum {min_objects}).")
+        elif low_conf:
+            outcome = "needs_review"
+            reasons.append(
+                f"Detection confidence {float(confidence):.0%} is below {float(min_confidence):.0%}."
+            )
+        elif unresolved:
+            outcome = "needs_review"
+            reasons.append("Uncertain model findings require human review.")
+        else:
+            outcome = "conforming"
+            reasons.append("All defect ratios are within limits.")
+
         return {
             "class_counts": classes, "denominator": denominator, "mean_confidence": confidence,
             "comparisons": comparisons, "exclusions": exclusions,
-            "outcome": "nonconforming" if violated and not too_few else "needs_review",
+            "outcome": outcome, "reasons": reasons,
         }
 
     def submit_for_review(self, record: InspectionRecord, *, coverage_confirmed=False) -> None:
@@ -993,6 +1177,8 @@ class PostgresRepository:
                 result = self._machine_result(
                     cur, inspection_id, classes, confidence, denominator,
                     denominator < session.product.min_objects,
+                    min_confidence=session.product.min_confidence,
+                    min_objects=session.product.min_objects,
                 )
                 cur.execute("SELECT clock_timestamp()")
                 submitted = cur.fetchone()[0]
@@ -1025,6 +1211,7 @@ class PostgresRepository:
         record.assessment.recommendation = _RECOMMENDATION.get(
             result["outcome"], AiRecommendation.NEEDS_REVIEW,
         )
+        record.assessment.reasons = self._extract_reasons(result)
 
     def apply_review(self, record: InspectionRecord, review: ReviewRecord) -> None:
         if not review.notes.strip():

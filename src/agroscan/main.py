@@ -17,6 +17,7 @@ from agroscan.services.mock_auth import MockAuthService
 from agroscan.services.mock_repository import MockRepository
 from agroscan.services.postgres_auth import PostgresAuthService
 from agroscan.services.postgres_repository import PostgresRepository
+from agroscan.ui.components.page_layout import install_no_wheel_filter
 from agroscan.ui.main_window import MainWindow
 from agroscan.ui.pages.login_dialog import LoginDialog
 from agroscan.ui.theme import apply_theme, theme_manager
@@ -145,6 +146,7 @@ def main() -> None:
     )
     app = QApplication([sys.argv[0]])
     app.setApplicationName("AgroScan")
+    install_no_wheel_filter(app)
     apply_theme(app, 100, theme=settings.load().theme)
     try:
         repo = create_repository(settings, demo=args.demo)

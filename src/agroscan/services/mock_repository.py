@@ -124,7 +124,15 @@ class MockRepository:
     def orders_for_product(self, code: str) -> list[Order]:
         return [o for o in self.orders.values() if o.product.code == code]
 
-    def save_product(self, product: Product, original_code: Optional[str] = None) -> Product:
+    def save_product(
+        self,
+        product: Product,
+        original_code: Optional[str] = None,
+        *,
+        product_form: str = "fresh_whole",
+        source_edition: str = "AgroScan Workstation v1.2",
+        approve: bool = False,
+    ) -> Product:
         """Thêm mới (``original_code=None``) hoặc cập nhật sản phẩm theo mã gốc.
 
         Cập nhật tại chỗ để các đơn hàng đang tham chiếu dùng ngay tiêu chí mới
@@ -141,6 +149,16 @@ class MockRepository:
             raise ValueError("\n".join(errors))
 
         stored = copy.deepcopy(product)
+        meta_store = getattr(self, "_product_profile_meta", None)
+        if meta_store is None:
+            meta_store = {}
+            self._product_profile_meta = meta_store
+        meta_store[stored.code.upper()] = {
+            "approved": True if approve else meta_store.get(stored.code.upper(), {}).get("approved", True),
+            "form": (product_form or "").strip() or "fresh_whole",
+            "source_edition": (source_edition or "").strip() or "AgroScan Workstation v1.2",
+            "rule_count": len(stored.criteria),
+        }
         if original_code is None:
             self.products.append(stored)
             return stored
@@ -150,6 +168,47 @@ class MockRepository:
         for f in fields(Product):
             setattr(target, f.name, getattr(stored, f.name))
         return target
+
+    def product_profile_metadata(self, code: str) -> dict:
+        """Return profile metadata for ``code`` in Demo mode."""
+        product = self.find_product(code)
+        meta_store = getattr(self, "_product_profile_meta", {})
+        existing = meta_store.get(code.upper())
+        if existing is not None:
+            return dict(existing)
+        return {
+            "approved": product is not None,
+            "form": "fresh_whole",
+            "source_edition": "AgroScan Workstation v1.2",
+            "rule_count": len(product.criteria) if product else 0,
+        }
+
+    def approve_product_profile(
+        self,
+        code: str,
+        *,
+        product_form: str = "",
+        source_edition: str = "",
+    ) -> None:
+        """Mark a product profile approved in Demo mode."""
+        product = self.find_product(code)
+        if product is None:
+            raise ValueError(f"Product {code} was not found.")
+        if not product.criteria:
+            raise ValueError("Approval requires at least one quality rule.")
+        meta_store = getattr(self, "_product_profile_meta", None)
+        if meta_store is None:
+            meta_store = {}
+            self._product_profile_meta = meta_store
+        cur_meta = meta_store.get(code.upper(), {})
+        meta_store[code.upper()] = {
+            "approved": True,
+            "form": (product_form or cur_meta.get("form") or "").strip() or "fresh_whole",
+            "source_edition": (
+                source_edition or cur_meta.get("source_edition") or ""
+            ).strip() or "AgroScan Workstation v1.2",
+            "rule_count": len(product.criteria),
+        }
 
     def delete_product(self, code: str) -> None:
         """Xóa sản phẩm chưa có đơn hàng nào tham chiếu.
@@ -1219,8 +1278,21 @@ class MockRepository:
         for record in self.all_records():
             session = record.session
             day = session.started_at.date()
-            if needle and needle not in session.box_code.text and needle not in session.session_id:
-                continue
+            if needle:
+                haystack = " ".join((
+                    session.box_code.text,
+                    session.session_id,
+                    session.order.order_code,
+                    session.product.name,
+                    session.product.code,
+                    session.order.supplier,
+                    session.inspector,
+                    session.station,
+                    session.status.value,
+                    record.review.decision.value if record.review is not None else record.assessment.recommendation.value,
+                )).upper()
+                if needle not in haystack:
+                    continue
             if product_code and session.product.code != product_code:
                 continue
             if status and session.status != status:

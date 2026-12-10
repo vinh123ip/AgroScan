@@ -12,6 +12,7 @@ import weakref
 
 from PySide6.QtCore import QDate, QEvent, QEventLoop, QObject, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -209,6 +210,7 @@ class ReportsPage(ScrollPage):
         self.start_date_edit.setObjectName("FormField")
         self.start_date_edit.setFixedHeight(38)
         self.start_date_edit.setCalendarPopup(True)
+        self.start_date_edit.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.start_date_edit.setDisplayFormat("yyyy-MM-dd")
         self.start_date_edit.setDate(QDate.currentDate().addDays(-30))
         in_row.addWidget(self.from_lbl)
@@ -220,6 +222,7 @@ class ReportsPage(ScrollPage):
         self.end_date_edit.setObjectName("FormField")
         self.end_date_edit.setFixedHeight(38)
         self.end_date_edit.setCalendarPopup(True)
+        self.end_date_edit.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.end_date_edit.setDisplayFormat("yyyy-MM-dd")
         self.end_date_edit.setDate(QDate.currentDate())
         in_row.addWidget(self.to_lbl)

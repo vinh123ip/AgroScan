@@ -4,7 +4,7 @@ from enum import Enum
 from typing import Optional
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QLabel, QWidget
+from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
 
 from agroscan.models.inspection_models import (
     AiRecommendation,
@@ -41,6 +41,8 @@ class StatusBadge(QLabel):
         super().__init__(parent)
         self.setObjectName("StatusBadge")
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        self.setMinimumHeight(26)
         self.set_value(value)
 
     def set_value(self, value: Optional[Enum], text: Optional[str] = None) -> None:
@@ -55,3 +57,4 @@ class StatusBadge(QLabel):
         self.setProperty("tone", tone)
         self.style().unpolish(self)
         self.style().polish(self)
+        self.updateGeometry()
