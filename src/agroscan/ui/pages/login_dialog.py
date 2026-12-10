@@ -134,12 +134,13 @@ class LoginDialog(QDialog):
             root.addLayout(quick_row)
         root.addStretch()
 
-        footer = QHBoxLayout()
-        footer.addStretch()
-        demo = QLabel("DEMO MODE" if demo_accounts else "POSTGRESQL")
-        demo.setObjectName("DemoBadge")
-        footer.addWidget(demo)
-        root.addLayout(footer)
+        if demo_accounts:
+            footer = QHBoxLayout()
+            footer.addStretch()
+            demo = QLabel("DEMO MODE")
+            demo.setObjectName("DemoBadge")
+            footer.addWidget(demo)
+            root.addLayout(footer)
 
         self.btn_sign_in.clicked.connect(self._on_sign_in)
         self.password.returnPressed.connect(self._on_sign_in)
