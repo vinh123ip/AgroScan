@@ -40,6 +40,7 @@ from agroscan.services.mock_auth import MockAuthService
 from agroscan.services.mock_repository import MockRepository
 from agroscan.services.postgres_repository import PostgresRepository
 from agroscan.ui.components.loading_screen import LoadingScreen
+from agroscan.ui.components.page_layout import install_no_wheel_filter
 from agroscan.ui.navigation import (
     PAGE_SPECS,
     NavSection,
@@ -865,6 +866,7 @@ class MainWindow(QMainWindow):
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
+        install_no_wheel_filter()
         self._user = user
         self._auth = auth_service
         self._repo = repo
@@ -1376,8 +1378,7 @@ class MainWindow(QMainWindow):
     def _on_box_history_requested(self, box_code_text: str) -> None:
         hist = self.inspection_history_page
         if hist is not None:
-            hist.search_field.setText(box_code_text)
-            hist.refresh()
+            hist.open_box_history(box_code_text)
         self.navigate_to(PageKey.INSPECTION_HISTORY)
 
     def _on_review_submitted(self, record: InspectionRecord) -> None:

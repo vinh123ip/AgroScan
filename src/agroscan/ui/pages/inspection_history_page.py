@@ -6,9 +6,10 @@ from datetime import date
 from pathlib import Path
 from typing import Optional, Union
 
-from PySide6.QtCore import QDate, Qt, Signal
+from PySide6.QtCore import QDate, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QCheckBox,
     QComboBox,
     QDateEdit,
@@ -76,8 +77,8 @@ class InspectionHistoryPage(ScrollPage):
         self.btn_export_cert.setObjectName("PrimaryButton")
         self.btn_export_cert.setFixedHeight(38)
         self.btn_export_cert.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_export_cert.setVisible(export_inspection_record_pdf is not None)
         self.header.add_action_widget(self.btn_export_cert)
+        self.btn_export_cert.setVisible(export_inspection_record_pdf is not None)
         self.body.addWidget(self.header)
 
         # 1. Clean 2-Row Search & Filter Card (3.4.5.9)
@@ -146,6 +147,7 @@ class InspectionHistoryPage(ScrollPage):
         self.start_date_edit.setObjectName("FormField")
         self.start_date_edit.setFixedHeight(38)
         self.start_date_edit.setCalendarPopup(True)
+        self.start_date_edit.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.start_date_edit.setDisplayFormat("yyyy-MM-dd")
         self.start_date_edit.setDate(QDate.currentDate().addDays(-14))
         self.start_date_edit.setEnabled(False)
@@ -155,6 +157,7 @@ class InspectionHistoryPage(ScrollPage):
         self.end_date_edit.setObjectName("FormField")
         self.end_date_edit.setFixedHeight(38)
         self.end_date_edit.setCalendarPopup(True)
+        self.end_date_edit.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.end_date_edit.setDisplayFormat("yyyy-MM-dd")
         self.end_date_edit.setDate(QDate.currentDate())
         self.end_date_edit.setEnabled(False)
@@ -187,13 +190,14 @@ class InspectionHistoryPage(ScrollPage):
         self.history_table = DataTable(self._table_headers())
         self.history_table.setAlternatingRowColors(False)
         h_header = self.history_table.horizontalHeader()
-        h_header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        h_header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        h_header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        h_header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        h_header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
-        h_header.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
-        h_header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        h_header.setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.history_table.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.history_table.setWordWrap(False)
+        self.history_table.setMinimumWidth(0)
+        h_header.setStretchLastSection(False)
+        for col in range(7):
+            h_header.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
+        self._sync_table_column_widths()
         self.sessions_card.body.addWidget(self.history_table)
         self.body.addWidget(self.sessions_card)
 
@@ -208,7 +212,14 @@ class InspectionHistoryPage(ScrollPage):
         self.body.addWidget(self.detail_widget)
         self.body.addStretch()
 
-        self.search_field.textChanged.connect(lambda _: self._apply_filters())
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(180)
+        self._search_timer.timeout.connect(self._apply_filters)
+        self._all_records_cache: Optional[list[InspectionRecord]] = None
+
+        self.search_field.textChanged.connect(lambda _: self._search_timer.start())
+        self.search_field.returnPressed.connect(self._apply_filters_now)
         self.product_combo.currentIndexChanged.connect(lambda _: self._apply_filters())
         self.status_combo.currentIndexChanged.connect(lambda _: self._apply_filters())
         self.outcome_combo.currentIndexChanged.connect(lambda _: self._apply_filters())
@@ -270,8 +281,18 @@ class InspectionHistoryPage(ScrollPage):
         self.product_combo.setCurrentIndex(max(0, idx))
         self.product_combo.blockSignals(False)
 
+    def _apply_filters_now(self) -> None:
+        self._search_timer.stop()
+        self._apply_filters()
+
     def refresh(self) -> None:
+        self._search_timer.stop()
         self._populate_products()
+        self._all_records_cache = (
+            list(self._repo.all_records())
+            if hasattr(self._repo, "all_records")
+            else list(self._repo.records)
+        )
         self._apply_filters()
 
     def _on_reset_filters(self) -> None:
@@ -303,6 +324,36 @@ class InspectionHistoryPage(ScrollPage):
             widget.blockSignals(False)
         self._apply_filters()
 
+    def open_box_history(self, box_code_text: str) -> None:
+        """Reset all hiding filters and search directly for ``box_code_text``."""
+        for widget in (
+            self.search_field,
+            self.product_combo,
+            self.status_combo,
+            self.outcome_combo,
+            self.view_mode_combo,
+            self.date_filter_check,
+        ):
+            widget.blockSignals(True)
+        self.product_combo.setCurrentIndex(0)
+        self.status_combo.setCurrentIndex(0)
+        self.outcome_combo.setCurrentIndex(0)
+        self.view_mode_combo.setCurrentIndex(0)
+        self.date_filter_check.setChecked(False)
+        self.start_date_edit.setEnabled(False)
+        self.end_date_edit.setEnabled(False)
+        self.search_field.setText(box_code_text)
+        for widget in (
+            self.search_field,
+            self.product_combo,
+            self.status_combo,
+            self.outcome_combo,
+            self.view_mode_combo,
+            self.date_filter_check,
+        ):
+            widget.blockSignals(False)
+        self.refresh()
+
     def _apply_filters(self) -> None:
         query = self.search_field.text().strip()
         prod_code = self.product_combo.currentData()
@@ -318,14 +369,54 @@ class InspectionHistoryPage(ScrollPage):
             if end_d < start_d:
                 start_d, end_d = end_d, start_d
 
-        filtered = self._repo.filter_records(
-            text=query,
-            product_code=prod_code,
-            status=status,
-            start=start_d,
-            end=end_d,
-            outcome=outcome,
-        )
+        if self._all_records_cache is None:
+            filtered = self._repo.filter_records(
+                text=query,
+                product_code=prod_code,
+                status=status,
+                start=start_d,
+                end=end_d,
+                outcome=outcome,
+            )
+        else:
+            needle = query.strip().upper()
+            outcome_filter = outcome.strip().lower() if outcome else None
+            filtered = []
+            for rec in self._all_records_cache:
+                sess = rec.session
+                day = sess.started_at.date()
+                if needle:
+                    haystack = " ".join((
+                        sess.box_code.text,
+                        sess.session_id,
+                        sess.order.order_code,
+                        sess.product.name,
+                        sess.product.code,
+                        sess.order.supplier,
+                        sess.inspector,
+                        sess.station,
+                        sess.status.value,
+                        rec.review.decision.value if rec.review is not None else rec.assessment.recommendation.value,
+                    )).upper()
+                    if needle not in haystack:
+                        continue
+                if prod_code and sess.product.code != prod_code:
+                    continue
+                if status and sess.status != status:
+                    continue
+                if start_d and day < start_d:
+                    continue
+                if end_d and day > end_d:
+                    continue
+                if outcome_filter:
+                    actual = (
+                        rec.review.decision.value.lower()
+                        if rec.review is not None
+                        else rec.assessment.recommendation.value.lower()
+                    )
+                    if actual != outcome_filter:
+                        continue
+                filtered.append(rec)
 
         # Version labels use the stored attempt number, independent of the current filter.
         if self.view_mode_combo.currentData() == "grouped":
@@ -339,27 +430,31 @@ class InspectionHistoryPage(ScrollPage):
             self._records = filtered
 
         unique_boxes = len({r.session.box_code.text for r in self._records})
-        self.count_label.setText(tr("history.count_found", n=len(self._records), boxes=unique_boxes))
-        self.history_table.set_rows(
-            [
+        self.setUpdatesEnabled(False)
+        try:
+            self.count_label.setText(tr("history.count_found", n=len(self._records), boxes=unique_boxes))
+            self.history_table.set_rows(
                 [
-                    f"v{r.version}",
-                    r.session_id,
-                    r.session.box_code.text,
-                    r.session.product.name,
-                    fmt_status(r.status.value),
-                    final_result_text(r),
-                    fmt_datetime(r.session.started_at),
-                ]
-                for r in self._records
-            ],
-            self._records,
-        )
-        self._apply_outcome_colors()
-        self.history_table.fit_height_to_rows(min_height=150, max_height=300)
-        if self._records:
-            self.history_table.selectRow(0)
-        self._on_selection_changed()
+                    [
+                        f"v{r.version}",
+                        r.session_id,
+                        r.session.box_code.text,
+                        r.session.product.name,
+                        fmt_status(r.status.value),
+                        final_result_text(r),
+                        fmt_datetime(r.session.started_at),
+                    ]
+                    for r in self._records
+                ],
+                self._records,
+            )
+            self._apply_outcome_colors()
+            self.history_table.setFixedHeight(252)
+            if self._records:
+                self.history_table.selectRow(0)
+            self._on_selection_changed()
+        finally:
+            self.setUpdatesEnabled(True)
 
     def _apply_outcome_colors(self, _theme: str = "") -> None:
         is_dark = theme_manager().is_dark
@@ -368,6 +463,12 @@ class InspectionHistoryPage(ScrollPage):
         amber_col = QColor("#FBBF24" if is_dark else "#B45309")
         bold_font = QFont("Inter", 10, QFont.Weight.Bold)
         for row_i in range(self.history_table.rowCount()):
+            for col_i in range(self.history_table.columnCount()):
+                cell = self.history_table.item(row_i, col_i)
+                if cell is not None:
+                    cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    if cell.text():
+                        cell.setToolTip(cell.text())
             out_item = self.history_table.item(row_i, 5)
             if out_item is not None:
                 out_txt = out_item.text().lower()
@@ -382,6 +483,14 @@ class InspectionHistoryPage(ScrollPage):
     def selected_record(self) -> Optional[InspectionRecord]:
         return self._displayed_record
 
+    def _cached_box_versions(self, box_code) -> list[InspectionRecord]:
+        if self._all_records_cache is not None:
+            return sorted(
+                (r for r in self._all_records_cache if r.session.box_code == box_code),
+                key=lambda r: r.session.started_at,
+            )
+        return self._repo.box_versions(box_code)
+
     def _on_selection_changed(self) -> None:
         record = self.history_table.selected_payload()
         self._displayed_record = record
@@ -390,7 +499,7 @@ class InspectionHistoryPage(ScrollPage):
         self.detail_widget.setVisible(has_rec)
         self.btn_export_cert.setEnabled(has_rec)
         if record is not None:
-            versions = self._repo.box_versions(record.session.box_code)
+            versions = self._cached_box_versions(record.session.box_code)
             self.detail_widget.set_record(record, versions=versions)
 
     def _on_version_selected(self, target: InspectionRecord) -> None:
@@ -398,7 +507,7 @@ class InspectionHistoryPage(ScrollPage):
             if rec.session_id == target.session_id:
                 self.history_table.selectRow(row)
                 return
-        versions = self._repo.box_versions(target.session.box_code)
+        versions = self._cached_box_versions(target.session.box_code)
         self._displayed_record = target
         self.detail_widget.set_record(target, versions=versions)
 
@@ -484,11 +593,33 @@ class InspectionHistoryPage(ScrollPage):
             self._row2_grid.setColumnStretch(1, 1)
             self._row2_grid.addWidget(self._date_group, 0, 2, Qt.AlignmentFlag.AlignRight)
 
+    def _sync_table_column_widths(self) -> None:
+        """Distribute fixed column widths proportionally across 100% of the table viewport."""
+        avail = max(self.history_table.viewport().width(), 680)
+        h_header = self.history_table.horizontalHeader()
+        specs = (
+            (0, 0.06, 48),   # Ver
+            (1, 0.14, 118),  # Session ID
+            (2, 0.23, 165),  # Box Code
+            (3, 0.11, 90),   # Product
+            (4, 0.13, 108),  # Status
+            (5, 0.17, 125),  # Outcome
+        )
+        used = 0
+        for col, ratio, min_w in specs:
+            w = max(min_w, int(round(avail * ratio)))
+            h_header.resizeSection(col, w)
+            used += w
+        h_header.resizeSection(6, max(140, avail - used))
+
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         self._sync_filter_layout()
+        self._sync_table_column_widths()
 
     def showEvent(self, event) -> None:  # noqa: N802
         self._sync_filter_layout()
+        self._sync_table_column_widths()
         self.refresh()
         super().showEvent(event)
+        QTimer.singleShot(0, self._sync_table_column_widths)

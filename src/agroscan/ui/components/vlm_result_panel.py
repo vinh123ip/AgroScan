@@ -76,6 +76,8 @@ class VlmResultPanel(QWidget):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setObjectName("VlmResultPanel")
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self._state = "idle"
         self._analysis: Optional[VlmAnalysis] = None
         self._init_ui()
@@ -87,38 +89,49 @@ class VlmResultPanel(QWidget):
 
     def _init_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
+        layout.setContentsMargins(0, 0, 8, 0)
+        layout.setSpacing(8)
 
         # Header: status + simulated flag + meta
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(8)
         self.status_badge = StatusBadge()
+        self.status_badge.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.simulated_label = QLabel("SIMULATED")
         self.simulated_label.setObjectName("MockBadge")
-        header.addWidget(self.status_badge)
-        header.addWidget(self.simulated_label)
+        self.simulated_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        header.addWidget(self.status_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        header.addWidget(self.simulated_label, 0, Qt.AlignmentFlag.AlignVCenter)
         header.addStretch()
         self.header_row = QWidget()
+        self.header_row.setMinimumWidth(0)
+        self.header_row.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.header_row.setLayout(header)
         layout.addWidget(self.header_row)
         self.meta_label = make_hint("")
+        self.meta_label.setMinimumWidth(0)
+        self.meta_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
         layout.addWidget(self.meta_label)
 
         # Idle
         self.idle_label = make_hint("")
-        self.idle_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        self.idle_label.setMinimumWidth(0)
+        self.idle_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
         layout.addWidget(self.idle_label)
 
         # Loading
         self.loading_box = QWidget()
+        self.loading_box.setMinimumWidth(0)
+        self.loading_box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         loading_layout = QVBoxLayout(self.loading_box)
         loading_layout.setContentsMargins(0, 0, 0, 0)
         loading_layout.setSpacing(10)
         self.loading_label = QLabel("Analyzing the latest capture — waiting for AI service…")
         self.loading_label.setObjectName("VlmValue")
         self.loading_label.setWordWrap(True)
+        self.loading_label.setMinimumWidth(0)
+        self.loading_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
         self.loading_bar = QProgressBar()
         self.loading_bar.setObjectName("LoadingProgressBar")
         self.loading_bar.setRange(0, 0)          # Indeterminate
@@ -137,21 +150,31 @@ class VlmResultPanel(QWidget):
         # Error
         self.error_box = QFrame()
         self.error_box.setObjectName("VlmErrorBox")
+        self.error_box.setMinimumWidth(0)
+        self.error_box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         error_layout = QVBoxLayout(self.error_box)
         error_layout.setContentsMargins(16, 14, 16, 14)
         error_layout.setSpacing(8)
         self.error_title = QLabel("")
         self.error_title.setObjectName("VlmErrorTitle")
         self.error_title.setWordWrap(True)
+        self.error_title.setMinimumWidth(0)
+        self.error_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
         self.error_message = QLabel("")
         self.error_message.setObjectName("VlmErrorText")
         self.error_message.setWordWrap(True)
+        self.error_message.setMinimumWidth(0)
+        self.error_message.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
         self.error_message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.error_advice = make_hint("")
+        self.error_advice.setMinimumWidth(0)
+        self.error_advice.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
         self.error_fallback = make_hint(
             "The YOLO result and the rule-engine recommendation are still valid — "
             "you can finish the inspection without deep analysis."
         )
+        self.error_fallback.setMinimumWidth(0)
+        self.error_fallback.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
         self.btn_retry = QPushButton("Retry")
         self.btn_retry.setObjectName("SecondaryButton")
         self.btn_retry.setFixedHeight(36)
@@ -164,6 +187,8 @@ class VlmResultPanel(QWidget):
 
         # Result
         self.result_box = QWidget()
+        self.result_box.setMinimumWidth(0)
+        self.result_box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         result_layout = QVBoxLayout(self.result_box)
         result_layout.setContentsMargins(0, 0, 0, 0)
         result_layout.setSpacing(10)
@@ -171,6 +196,8 @@ class VlmResultPanel(QWidget):
         self.warnings_label = QLabel("")
         self.warnings_label.setObjectName("WarningNote")
         self.warnings_label.setWordWrap(True)
+        self.warnings_label.setMinimumWidth(0)
+        self.warnings_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
         result_layout.addWidget(self.warnings_label)
 
         result_layout.addWidget(self._section_title("Defects"))
@@ -181,6 +208,8 @@ class VlmResultPanel(QWidget):
         self.ocr_note = QLabel("")
         self.ocr_note.setObjectName("WarningNote")
         self.ocr_note.setWordWrap(True)
+        self.ocr_note.setMinimumWidth(0)
+        self.ocr_note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
         result_layout.addWidget(self.ocr_note)
         self.ocr_grid = self._make_grid()
         result_layout.addLayout(self.ocr_grid)
@@ -203,16 +232,23 @@ class VlmResultPanel(QWidget):
         self.suggestion_label = self._value_label()
         result_layout.addWidget(self.suggestion_label)
 
-        result_layout.addWidget(make_hint(
+        advisory_hint = make_hint(
             "Advisory only — deep analysis never changes the YOLO counts or the "
             "system recommendation. The reviewer makes the final decision."
-        ))
+        )
+        advisory_hint.setMinimumWidth(0)
+        advisory_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
+        result_layout.addWidget(advisory_hint)
         layout.addWidget(self.result_box)
+        layout.addStretch(1)
 
     @staticmethod
     def _section_title(text: str) -> QLabel:
         label = QLabel(text.upper())
         label.setObjectName("KeyLabel")
+        label.setWordWrap(True)
+        label.setMinimumWidth(0)
+        label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
         return label
 
     @staticmethod
@@ -220,6 +256,8 @@ class VlmResultPanel(QWidget):
         label = QLabel("")
         label.setObjectName("VlmValue")
         label.setWordWrap(True)
+        label.setMinimumWidth(0)
+        label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
         label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         return label
 
@@ -227,7 +265,7 @@ class VlmResultPanel(QWidget):
     def _make_grid() -> QGridLayout:
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(12)
+        grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(6)
         return grid
 
@@ -243,6 +281,8 @@ class VlmResultPanel(QWidget):
         label = QLabel(text)
         label.setObjectName(name)
         label.setWordWrap(True)
+        label.setMinimumWidth(0)
+        label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
         if tooltip:
             label.setToolTip(tooltip)
         return label
@@ -312,27 +352,25 @@ class VlmResultPanel(QWidget):
         self.warnings_label.setVisible(bool(analysis.warnings))
         self.warnings_label.setText("\n".join(f"▲  {w}" for w in analysis.warnings))
 
-        # Defects
+        # Defects (single-column compact rows to avoid narrow-panel column overlap)
         self._clear_grid(self.defect_grid)
         if analysis.defects:
-            for col, head in enumerate(("Class", "Count", "Severity", "Conf.")):
-                self.defect_grid.addWidget(self._cell(head, "InlineFormLabel"), 0, col)
-            for row, defect in enumerate(analysis.defects, start=1):
+            for row, defect in enumerate(analysis.defects):
                 severity_name = (
                     "VlmCritical" if defect.severity == DefectSeverity.CRITICAL else "VlmValue"
                 )
-                self.defect_grid.addWidget(
-                    self._cell(defect.defect_class.capitalize(), tooltip=defect.description), row, 0
+                line = (
+                    f"•  {defect.defect_class.capitalize()} (×{defect.count})  ·  "
+                    f"{_SEVERITY_TEXT[defect.severity]}  ·  {defect.confidence:.0%}"
                 )
-                self.defect_grid.addWidget(self._cell(str(defect.count)), row, 1)
                 self.defect_grid.addWidget(
-                    self._cell(_SEVERITY_TEXT[defect.severity], severity_name), row, 2
+                    self._cell(line, severity_name, tooltip=defect.description), row, 0
                 )
-                self.defect_grid.addWidget(self._cell(f"{defect.confidence:.0%}"), row, 3)
+            self.defect_grid.setColumnStretch(0, 1)
         else:
             self.defect_grid.addWidget(self._cell("No defects reported."), 0, 0)
 
-        # OCR
+        # OCR (2-column layout: label + value with inline confidence)
         self._clear_grid(self.ocr_grid)
         ocr = analysis.ocr
         if ocr is None:
@@ -346,15 +384,20 @@ class VlmResultPanel(QWidget):
             for row, item in enumerate(ocr.fields):
                 self.ocr_grid.addWidget(self._cell(item.label, "InlineFormLabel"), row * 2, 0)
                 self.ocr_grid.addWidget(
-                    self._cell(item.value, tooltip=f"OCR confidence {item.confidence:.0%}"), row * 2, 1
+                    self._cell(
+                        f"{item.value}  ({item.confidence:.0%})",
+                        tooltip=f"OCR confidence {item.confidence:.0%}",
+                    ),
+                    row * 2,
+                    1,
                 )
-                self.ocr_grid.addWidget(self._cell(f"{item.confidence:.0%}", "HintLabel"), row * 2, 2)
                 wanted = expected.get(item.key)
                 if wanted and _normalize(wanted) != _normalize(item.value):
                     self.ocr_grid.addWidget(
-                        self._cell(f"≠  Differs from order: {wanted}", "VlmMismatch"), row * 2 + 1, 1, 1, 2
+                        self._cell(f"≠  Differs from order: {wanted}", "VlmMismatch"), row * 2 + 1, 0, 1, 2
                     )
-            self.ocr_grid.setColumnStretch(1, 1)
+            self.ocr_grid.setColumnStretch(0, 2)
+            self.ocr_grid.setColumnStretch(1, 3)
 
         # Uncertainty
         uncertainty = analysis.uncertainty
@@ -382,3 +425,11 @@ class VlmResultPanel(QWidget):
         self.result_box.setVisible(state == "result")
         self.header_row.setVisible(state != "idle")
         self.meta_label.setVisible(state in ("result", "error") and bool(self.meta_label.text()))
+        self.updateGeometry()
+        parent = self.parentWidget()
+        while parent is not None:
+            parent.updateGeometry()
+            if parent.objectName() == "ScrollContent":
+                parent.adjustSize()
+                break
+            parent = parent.parentWidget()

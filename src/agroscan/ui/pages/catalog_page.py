@@ -262,6 +262,8 @@ class CatalogPage(QWidget):
         self.category_field.lineEdit().setPlaceholderText("Choose or type category")
         self.model_field = self._line("e.g. banana_defect.onnx")
         self.classes_field = self._line("e.g. fresh, bruised, rotten")
+        self.form_field = self._line("e.g. fresh_whole")
+        self.source_edition_field = self._line("e.g. AgroScan Workstation v1.2")
 
         grid.addWidget(self._field_cell("Code", self.code_field), 0, 0)
         grid.addWidget(self._field_cell("Goods Category", self.category_field), 0, 1)
@@ -288,6 +290,8 @@ class CatalogPage(QWidget):
         cc_lay.addLayout(cc_hdr)
         cc_lay.addWidget(self.classes_field)
         grid.addWidget(classes_cell, 2, 0, 1, 2)
+        grid.addWidget(self._field_cell("Product Form", self.form_field), 3, 0)
+        grid.addWidget(self._field_cell("Source Edition", self.source_edition_field), 3, 1)
 
         general.body.addLayout(grid)
         layout.addWidget(general)
@@ -308,7 +312,6 @@ class CatalogPage(QWidget):
         self.min_objects_spin = QSpinBox()
         self.min_objects_spin.setObjectName("FormSpin")
         self.min_objects_spin.setRange(1, 500)
-        self.min_objects_spin.setSuffix(" objects")
         self.min_conf_spin = QSpinBox()
         self.min_conf_spin.setObjectName("FormSpin")
         self.min_conf_spin.setRange(0, 100)
@@ -378,9 +381,11 @@ class CatalogPage(QWidget):
         actions.addWidget(self.status_label, 1)
         self.btn_revert = QPushButton("Revert")
         self.btn_revert.setObjectName("SecondaryButton")
+        self.btn_approve = QPushButton("Approve for Import")
+        self.btn_approve.setObjectName("SecondaryButton")
         self.btn_save = QPushButton("Save Changes")
         self.btn_save.setObjectName("PrimaryButton")
-        for btn in (self.btn_revert, self.btn_save):
+        for btn in (self.btn_revert, self.btn_approve, self.btn_save):
             btn.setFixedHeight(40)
             btn.setMinimumWidth(115)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -421,17 +426,25 @@ class CatalogPage(QWidget):
         return label
 
     def _connect_signals(self) -> None:
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(150)
+        self._search_timer.timeout.connect(self._fill_table)
+        self._cached_products: Optional[list[Product]] = None
+
         self.category_filter.currentIndexChanged.connect(lambda _: self._fill_table())
-        self.search_field.textChanged.connect(lambda _: self._fill_table())
+        self.search_field.textChanged.connect(lambda _: self._search_timer.start())
+        self.search_field.returnPressed.connect(lambda: (self._search_timer.stop(), self._fill_table()))
         self.product_table.itemSelectionChanged.connect(self._on_selection_changed)
         self.btn_new.clicked.connect(self._on_new)
         self.btn_delete.clicked.connect(self._on_delete)
         self.btn_add_criterion.clicked.connect(lambda: self._add_criterion_row())
         self.btn_remove_criterion.clicked.connect(self._on_remove_criterion)
         self.btn_revert.clicked.connect(self._on_revert)
+        self.btn_approve.clicked.connect(self._on_approve_profile)
         self.btn_save.clicked.connect(self._on_save)
 
-        for field in (self.code_field, self.name_field, self.model_field):
+        for field in (self.code_field, self.name_field, self.model_field, self.form_field, self.source_edition_field):
             field.textChanged.connect(self._on_form_changed)
         self.classes_field.textChanged.connect(self._on_classes_changed)
         self.category_field.currentTextChanged.connect(self._on_form_changed)
@@ -452,12 +465,15 @@ class CatalogPage(QWidget):
 
     def refresh(self, select_code: Optional[str] = None) -> None:
         """Reload categories and products; keep or set the selected product."""
+        self._search_timer.stop()
+        self._cached_products = list(self._repo.products)
         current = select_code or (self._original.code if self._original else None)
         self.category_filter.blockSignals(True)
         wanted = self.category_filter.currentText() or _ALL_CATEGORIES
         self.category_filter.clear()
         self.category_filter.addItem(_ALL_CATEGORIES)
-        self.category_filter.addItems(self._repo.categories())
+        cats = sorted({p.category for p in self._cached_products if p.category})
+        self.category_filter.addItems(cats)
         index = self.category_filter.findText(wanted)
         self.category_filter.setCurrentIndex(max(index, 0))
         self.category_filter.blockSignals(False)
@@ -492,10 +508,11 @@ class CatalogPage(QWidget):
 
     def _visible_products(self) -> list[Product]:
         category = self.category_filter.currentText()
+        all_products = self._cached_products if self._cached_products is not None else list(self._repo.products)
         items = (
-            list(self._repo.products)
+            list(all_products)
             if not category or category == _ALL_CATEGORIES
-            else [p for p in self._repo.products if p.category == category]
+            else [p for p in all_products if p.category == category]
         )
         needle = self.search_field.text().strip().lower()
         if not needle:
@@ -624,6 +641,15 @@ class CatalogPage(QWidget):
         self.min_objects_spin.setValue(draft.min_objects)
         self.min_conf_spin.setValue(round(draft.min_confidence * 100))
 
+        meta = (
+            self._repo.product_profile_metadata(draft.code)
+            if (not is_new and hasattr(self._repo, "product_profile_metadata"))
+            else {"approved": False, "form": "fresh_whole", "source_edition": "AgroScan Workstation v1.2", "rule_count": 0}
+        )
+        self._profile_approved = bool(meta.get("approved", False))
+        self.form_field.setText(str(meta.get("form") or "fresh_whole"))
+        self.source_edition_field.setText(str(meta.get("source_edition") or "AgroScan Workstation v1.2"))
+
         self.criteria_table.setRowCount(0)
         for criterion in draft.criteria:
             self._add_criterion_row(criterion)
@@ -740,6 +766,18 @@ class CatalogPage(QWidget):
         dirty = self.is_dirty
         self.btn_save.setEnabled(dirty or self._original is None)
         self.btn_revert.setEnabled(dirty)
+        approved = getattr(self, "_profile_approved", False)
+        if approved and not dirty and self._original is not None:
+            self.btn_approve.setText("Approved ✓")
+            self.btn_approve.setEnabled(False)
+            self.btn_approve.setToolTip("Profile is approved and ready for Data Import.")
+        else:
+            self.btn_approve.setText("Approve for Import")
+            self.btn_approve.setEnabled(self._original is not None and not dirty and bool(product.criteria))
+            self.btn_approve.setToolTip(
+                "Approve this saved product profile (with form, source edition, and quality rules) "
+                "so orders for this product can be imported."
+            )
         if dirty:
             self.status_label.setText("●  Unsaved changes")
         elif self.status_label.text().startswith("●"):
@@ -776,7 +814,12 @@ class CatalogPage(QWidget):
             return
         original_code = self._original.code if self._original else None
         try:
-            saved = self._repo.save_product(product, original_code)
+            saved = self._repo.save_product(
+                product,
+                original_code,
+                product_form=self.form_field.text().strip() or "fresh_whole",
+                source_edition=self.source_edition_field.text().strip() or "AgroScan Workstation v1.2",
+            )
         except ValueError as exc:
             self._show_errors(str(exc).splitlines())
             return
@@ -786,6 +829,28 @@ class CatalogPage(QWidget):
         self.refresh(select_code=saved.code)
         self._load_product(saved)
         self.status_label.setText(f"✔  {saved.name} saved.")
+        self.catalog_changed.emit()
+
+    def _on_approve_profile(self) -> None:
+        if self._original is None:
+            return
+        if self.is_dirty:
+            self._show_errors(["Save changes before approving the product profile."])
+            return
+        if not hasattr(self._repo, "approve_product_profile"):
+            return
+        try:
+            self._repo.approve_product_profile(
+                self._original.code,
+                product_form=self.form_field.text().strip() or "fresh_whole",
+                source_edition=self.source_edition_field.text().strip() or "AgroScan Workstation v1.2",
+            )
+        except ValueError as exc:
+            self._show_errors(str(exc).splitlines())
+            return
+        self._show_errors([])
+        self._load_product(self._original)
+        self.status_label.setText(f"✔  {self._original.name} profile approved for Order Import.")
         self.catalog_changed.emit()
 
     def _on_delete(self) -> None:
