@@ -433,7 +433,7 @@ class CatalogPage(QWidget):
         self._cached_products: Optional[list[Product]] = None
 
         self.category_filter.currentIndexChanged.connect(lambda _: self._fill_table())
-        self.search_field.textChanged.connect(lambda _: self._search_timer.start())
+        self.search_field.textChanged.connect(lambda _: (self._search_timer.stop(), self._fill_table()))
         self.search_field.returnPressed.connect(lambda: (self._search_timer.stop(), self._fill_table()))
         self.product_table.itemSelectionChanged.connect(self._on_selection_changed)
         self.btn_new.clicked.connect(self._on_new)

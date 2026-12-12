@@ -26,6 +26,7 @@ from typing import Optional
 from PySide6.QtCore import QEvent, QObject, Signal
 from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import QApplication, QWidget
+import shiboken6
 
 from agroscan.services.app_settings import UI_SCALE_OPTIONS
 from agroscan.ui.dark_palette import derive_dark
@@ -235,7 +236,7 @@ class ThemeManager(QObject):
         kept: list[weakref.ref[QWidget]] = []
         for ref in self._targets:
             widget = ref()
-            if widget is not None:
+            if widget is not None and shiboken6.isValid(widget):
                 alive.append(widget)
                 kept.append(ref)
         self._targets = kept
@@ -303,8 +304,13 @@ class ThemeManager(QObject):
         if target_app.styleSheet() != glob:
             target_app.setStyleSheet(glob)
         for widget in targets:
-            if widget.isVisible():
-                self._apply_to(widget)
+            if not shiboken6.isValid(widget):
+                continue
+            try:
+                if widget.isVisible():
+                    self._apply_to(widget)
+            except RuntimeError:
+                continue
             # hidden windows are restyled lazily in eventFilter(Show)
 
     def set_theme(self, mode: str, app: Optional[QApplication] = None) -> str:

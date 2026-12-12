@@ -336,7 +336,8 @@ class TestChecklist4And5VlmSchemaAndResultPanel(unittest.TestCase):
         })
         self.assertEqual(panel.state, "result")
         self.assertTrue(panel.ocr_note.isHidden())
-        self.assertGreater(panel.defect_grid.count(), 4)
+        self.assertGreaterEqual(panel.defect_grid.count(), len(ok_analysis.defects))
+        self.assertGreater(panel.defect_grid.count(), 0)
         self.assertIn(
             ok_analysis.uncertainty.level.value,
             panel.uncertainty_badge.text().lower(),
