@@ -210,3 +210,93 @@ Chạy lần lượt 3 lệnh sau từ `E:\AgroScan_Project\AgroScan` (yêu cầ
 
 - **Tiêu chí đạt:** `run_tests.py` báo `Failures: 0, Errors: 0, Skipped: 0`; `e2e_walkthrough.py` hoàn tất 7/7 bước; `autorun.py --headless-check` in `AgroScan Auto-Run headless check passed.`.
 - **Đóng gói EXE (khi cần phát hành):** Script [`scripts/build_exe.bat`](../scripts/build_exe.bat) gọi PyInstaller với `agroscan.spec` để xuất ra `dist\AgroScan\AgroScan.exe` (lưu ý: tệp `agroscan.spec` cần được tạo trước bằng PyInstaller trên máy đóng gói nếu chưa có sẵn trong repo).
+
+---
+
+## 8. Triển khai MinIO Object Storage & Mô hình Bảo vệ 2 Máy qua LAN (`D-016`, `D-038`)
+
+Mô hình bảo vệ đồ án tách rõ **Máy Server (PC Case)** chạy hạ tầng lưu trữ/AI và **Máy trạm Workstation (Laptop + Webcam USB)** chạy giao diện PySide6 + YOLO ONNX:
+
+### 8.1. Thiết lập trên Máy Server (PC Case)
+
+#### Cách A — Dùng Docker Compose (Khuyến nghị nếu máy đã cài Docker Desktop)
+1. Copy `.env.example` thành `.env`, cấu hình thông số bind LAN và mật khẩu mạnh (không commit `.env`):
+   ```ini
+   AGROSCAN_BIND_ADDR=0.0.0.0
+   AGROSCAN_DB_NAME=agroscan_dev
+   AGROSCAN_DB_USER=agro_user
+   AGROSCAN_DB_PASSWORD=<mat_khau_db>
+   AGROSCAN_DB_ADMIN_PASSWORD=<mat_khau_admin_pg>
+   AGROSCAN_STORAGE_BACKEND=minio
+   AGROSCAN_MINIO_BUCKET=agroscan-evidence
+   AGROSCAN_MINIO_ACCESS_KEY=agroscan_minio
+   AGROSCAN_MINIO_SECRET_KEY=<mat_khau_minio_app>
+   MINIO_ROOT_USER=minioadmin
+   MINIO_ROOT_PASSWORD=<mat_khau_root_minio>
+   ```
+2. Khởi chạy toàn bộ stack (PostgreSQL 17 + MinIO `:9000/:9001` + `minio-init` tạo bucket & versioning + FastAPI Health API `:8001`):
+   ```powershell
+   docker compose up -d --build
+   ```
+3. Kiểm tra nhanh:
+   - MinIO Console: `http://127.0.0.1:9001` (kiểm tra bucket `agroscan-evidence` đã bật **Versioning**).
+   - FastAPI Health: `http://127.0.0.1:8001/health` trả về HTTP `200` (`postgresql: ok`, `minio: ok`).
+4. Nếu cần VLM bridge cho máy trạm gọi qua LAN, chạy trên PC Case:
+   ```powershell
+   .\.venv\Scripts\python.exe server/qwen_service.py --host 0.0.0.0 --port 8000
+   ```
+
+#### Cách B — Chạy Native Windows không cần Docker Desktop
+1. Đảm bảo PostgreSQL 18 đang lắng nghe LAN (`postgresql.conf` → `listen_addresses = '*'`, `pg_hba.conf` mở dải IP LAN) và đã nạp `01_schema.sql`, `02_seed.sql`, `03_grant_app.sql`.
+2. Đặt `minio.exe` vào `PATH` hoặc `..\04_minio_local\minio.exe`, cấu hình `.env` (`AGROSCAN_BIND_ADDR=0.0.0.0`, `AGROSCAN_MINIO_ACCESS_KEY`, `AGROSCAN_MINIO_SECRET_KEY`), sau đó chạy:
+   ```powershell
+   .\scripts\run_minio_local.ps1 -BindAddress 0.0.0.0
+   ```
+   Script sẽ tự in ra IP LAN của PC Case để cấu hình sang Laptop và tự tạo bucket + bật versioning.
+3. Mở thêm FastAPI `/health` và Qwen-VL bridge trên PC Case:
+   ```powershell
+   .\.venv\Scripts\uvicorn.exe server.health_api:app --host 0.0.0.0 --port 8001
+   .\.venv\Scripts\python.exe server/qwen_service.py --host 0.0.0.0 --port 8000
+   ```
+4. Nếu Laptop qua LAN không kết nối được, mở Windows Firewall (PowerShell Admin) trên PC Case cho các cổng `5432, 8000, 8001, 9000, 9001`:
+   ```powershell
+   New-NetFirewallRule -DisplayName "AgroScan Server LAN" -Direction Inbound -Protocol TCP -LocalPort 5432,8000,8001,9000,9001 -Action Allow
+   ```
+
+### 8.2. Thiết lập trên Máy trạm Workstation (Laptop + Webcam USB)
+
+1. Tạo `.env` từ `.env.example`, thay `<SERVER_IP>` bằng IP LAN của PC Case (ví dụ `192.168.1.10`):
+   ```ini
+   AGROSCAN_DB_HOST=<SERVER_IP>
+   AGROSCAN_DB_PORT=5432
+   AGROSCAN_DB_NAME=agroscan_dev
+   AGROSCAN_DB_USER=agro_user
+   AGROSCAN_DB_PASSWORD=<mat_khau_db>
+
+   AGROSCAN_STORAGE_BACKEND=minio
+   AGROSCAN_MINIO_ENDPOINT=<SERVER_IP>:9000
+   AGROSCAN_MINIO_BUCKET=agroscan-evidence
+   AGROSCAN_MINIO_SECURE=false
+   AGROSCAN_MINIO_ACCESS_KEY=agroscan_minio
+   AGROSCAN_MINIO_SECRET_KEY=<mat_khau_minio_app>
+
+   AGROSCAN_AI_URL=http://<SERVER_IP>:8000
+   ```
+2. Chạy `.\.venv\Scripts\python.exe run.py` → đăng nhập `Admin` → vào **Settings → Infrastructure & Server Connections (Advanced)** → chọn **Storage Backend: MinIO S3 (LAN / Local)** → bấm **Test All** để xác nhận PostgreSQL, Qwen-VL AI và MinIO đều xanh.
+3. Khi chạy ở chế độ `minio`, nếu MinIO bị ngắt kết nối giữa chừng, hệ thống áp dụng nguyên tắc **fail-closed**: chặn chụp/lưu bằng chứng và chặn nộp phiên (`TC-S3-FC07-06`), đồng thời kiểm tra toàn vẹn ảnh (`verify_evidence_status`) luôn băm trực tiếp từ MinIO thay vì tin cache cục bộ (`TC-S5-FC04-05`).
+
+### 8.3. Kiểm thử & Sao lưu / Khôi phục đồng bộ DB + MinIO
+
+```powershell
+# 1. Bộ kiểm thử tích hợp MinIO S3, FastAPI /health & Backup/Restore (chạy độc lập bằng mock S3 loopback)
+.\.venv\Scripts\python.exe -B -m unittest tests.test_minio_storage_integration -v
+
+# 2. Sao lưu đồng bộ PostgreSQL (MVCC snapshot) + toàn bộ object từ MinIO bucket
+.\.venv\Scripts\python.exe scripts/venue_backup_restore.py backup --storage-backend minio --backup-dir .\backups\venue_01
+
+# 3. Khôi phục sang DB & bucket cô lập (cấm ghi đè bucket nguồn agroscan-evidence)
+.\.venv\Scripts\python.exe scripts/venue_backup_restore.py restore --storage-backend minio --backup-dir .\backups\venue_01 --target-db agroscan_restore_verify --target-storage-root .\backups\restore_cache --target-minio-bucket agroscan-restore-verify
+
+# 4. Đối chiếu 11 bảng, re-hash 100% object trên MinIO đích và chữ ký RSA-PSS
+.\.venv\Scripts\python.exe scripts/venue_backup_restore.py verify --storage-backend minio --backup-dir .\backups\venue_01 --target-db agroscan_restore_verify --target-storage-root .\backups\restore_cache --target-minio-bucket agroscan-restore-verify
+```

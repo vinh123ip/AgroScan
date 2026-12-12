@@ -139,7 +139,10 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "evidence.integrity_verified": {"en": "✓ Verified (SHA-256 matches)", "vi": "✓ Đã xác minh (SHA-256 khớp)"},
     "evidence.integrity_mismatch": {"en": "⚠ Hash mismatch", "vi": "⚠ Hash không khớp"},
     "evidence.integrity_missing": {"en": "⚠ File missing", "vi": "⚠ Không tìm thấy tệp"},
+    "evidence.integrity_unreachable": {"en": "⚠ Storage unreachable", "vi": "⚠ Không kết nối được kho ảnh"},
     "evidence.integrity_unsaved": {"en": "Not saved to disk", "vi": "Chưa lưu vào đĩa"},
+    "evidence.view_original": {"en": "Original (SHA-256)", "vi": "Ảnh gốc (SHA-256)"},
+    "evidence.view_annotated": {"en": "Annotated (AI Boxes)", "vi": "Ảnh có khung AI"},
     "evidence.more_tile": {"en": "+{n} more", "vi": "+{n} ảnh"},
     "evidence.more_tile_hint": {"en": "Show all {total}", "vi": "Xem cả {total} ảnh"},
     "evidence.show_fewer": {"en": "Show fewer images", "vi": "Thu gọn ảnh"},
@@ -408,6 +411,15 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.save": {"en": "Save Settings", "vi": "Lưu cài đặt"},
     "settings.revert": {"en": "Revert", "vi": "Hoàn tác"},
     "settings.test_all": {"en": "Test All", "vi": "Kiểm tra tất cả"},
+    "settings.storage_backend": {"en": "Storage Backend", "vi": "Nền tảng lưu ảnh"},
+    "settings.storage_backend.local_smb": {"en": "Local / SMB Share", "vi": "Thư mục cục bộ / SMB Share"},
+    "settings.storage_backend.minio": {"en": "MinIO S3 (LAN / Local)", "vi": "MinIO S3 (LAN / Cục bộ)"},
+    "settings.minio_endpoint": {"en": "MinIO Endpoint", "vi": "Địa chỉ MinIO"},
+    "settings.minio_bucket": {"en": "Evidence Bucket", "vi": "Bucket lưu ảnh"},
+    "settings.minio_tls": {"en": "Use TLS (HTTPS)", "vi": "Dùng TLS (HTTPS)"},
+    "settings.minio_creds": {"en": "Credentials (.env)", "vi": "Khóa truy cập (.env)"},
+    "settings.minio_creds_ok": {"en": "Configured via .env / environment", "vi": "Đã nạp từ .env / biến môi trường"},
+    "settings.minio_creds_missing": {"en": "Missing AGROSCAN_MINIO_ACCESS_KEY / SECRET_KEY in .env", "vi": "Thiếu AGROSCAN_MINIO_ACCESS_KEY / SECRET_KEY trong .env"},
 
     # Trends, Progress & Quality Charts (3.5.5.2)
     "dashboard.trend_chart_section": {

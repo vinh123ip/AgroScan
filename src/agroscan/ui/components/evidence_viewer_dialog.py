@@ -1,4 +1,4 @@
-﻿"""Dimmed-backdrop popups for Evidence Lightbox, Zone Details, and Import Preview.
+"""Dimmed-backdrop popups for Evidence Lightbox, Zone Details, and Import Preview.
 
 1. ``EvidenceViewerDialog``: Frameless dimmed-backdrop lightbox preserving original
    raw image crispness (HiDPI-aware, never auto-upscaled >100% on open), mouse-wheel
@@ -45,7 +45,7 @@ from agroscan.models.inspection_models import BoxZone, EvidenceImage
 from agroscan.services.evidence_service import (
     load_evidence_qimage,
     resolve_evidence_path,
-    verify_evidence_integrity,
+    verify_evidence_status,
 )
 from agroscan.services.i18n import tr
 
@@ -323,6 +323,8 @@ class EvidenceViewerDialog(_BackdropDialogBase):
         self.simple = simple
 
         self._item = item
+        self._original_fallback = image
+        self._showing_annotated = False
         self._image = self._load_original_image(item, image)
         self.integrity_state = self._compute_integrity(item)
 
@@ -334,6 +336,19 @@ class EvidenceViewerDialog(_BackdropDialogBase):
         top_bar = QHBoxLayout()
         top_bar.setContentsMargins(8, 4, 8, 4)
         top_bar.setSpacing(10)
+
+        self.btn_toggle_view: Optional[QPushButton] = None
+        if item.annotated_key:
+            self.btn_toggle_view = QPushButton(tr("evidence.view_annotated"), self)
+            self.btn_toggle_view.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.btn_toggle_view.setStyleSheet(
+                "background-color: rgba(15, 23, 42, 215); color: #F8FAFC; "
+                "border: 1px solid rgba(148, 163, 184, 110); border-radius: 14px; "
+                "padding: 5px 14px; font-size: 12px; font-weight: 600;"
+            )
+            self.btn_toggle_view.clicked.connect(self._toggle_annotated_view)
+            top_bar.addWidget(self.btn_toggle_view)
+
         top_bar.addStretch()
 
         self.zoom_label = QLabel("100%", self)
@@ -379,7 +394,22 @@ class EvidenceViewerDialog(_BackdropDialogBase):
             "verified": tr("evidence.integrity_verified"),
             "mismatch": tr("evidence.integrity_mismatch"),
             "missing": tr("evidence.integrity_missing"),
+            "unreachable": tr("evidence.integrity_unreachable"),
         }.get(self.integrity_state, tr("evidence.integrity_unsaved"))
+
+    def _toggle_annotated_view(self) -> None:
+        if not self._item.annotated_key:
+            return
+        self._showing_annotated = not self._showing_annotated
+        loaded = load_evidence_qimage(self._item, use_annotated=self._showing_annotated)
+        if loaded is not None and not loaded.isNull():
+            self._image = loaded
+            self._canvas._image = loaded
+            self._canvas.reset_initial_view()
+        if self.btn_toggle_view is not None:
+            self.btn_toggle_view.setText(
+                tr("evidence.view_original") if self._showing_annotated else tr("evidence.view_annotated")
+            )
 
     def _build_close_button(self, top_bar: QHBoxLayout, simple: bool) -> None:
         if simple:
@@ -409,11 +439,12 @@ class EvidenceViewerDialog(_BackdropDialogBase):
 
     @staticmethod
     def _compute_integrity(item: EvidenceImage) -> str:
-        if not item.relative_path or not item.sha256:
-            return "unsaved"
-        if resolve_evidence_path(item) is None:
-            return "missing"
-        return "verified" if verify_evidence_integrity(item) else "mismatch"
+        status = verify_evidence_status(item)
+        if status == "matching":
+            return "verified"
+        if status in ("missing", "mismatch", "unreachable", "unsaved"):
+            return status
+        return "missing" if resolve_evidence_path(item) is None else "mismatch"
 
     @property
     def zoom(self) -> float:
@@ -723,6 +754,8 @@ class EvidenceDetailsDialog(_BackdropDialogBase):
             lines.append(f"Detections:    {fb.total_objects} objects ({summary})")
         if item.relative_path:
             lines.append(f"File:          {item.relative_path}")
+        if item.annotated_key:
+            lines.append(f"Annotated:     {item.annotated_key}")
         if item.sha256:
             lines.append(f"SHA-256:       {item.sha256}")
 
@@ -730,13 +763,14 @@ class EvidenceDetailsDialog(_BackdropDialogBase):
 
         state = EvidenceViewerDialog._compute_integrity(item)
         integrity_msg = {
-            "verified": "✔  Integrity verified — file on disk matches the stored SHA-256.",
-            "mismatch": "✖  Integrity check FAILED — file on disk does not match stored SHA-256.",
-            "missing": "✖  Image file not found on the storage path.",
+            "verified": "✔  Integrity verified — object/file matches the stored SHA-256.",
+            "mismatch": "✖  Integrity check FAILED — object/file does not match stored SHA-256.",
+            "missing": "✖  Image object/file not found in configured storage.",
+            "unreachable": "✖  Image storage (MinIO/SMB) is currently unreachable.",
             "unsaved": "No stored file or hash for this image (in-memory only).",
-        }[state]
+        }.get(state, "Unknown integrity status.")
         self.integrity_label.setObjectName(
-            "InlineErrorLabel" if state in ("mismatch", "missing") else "HintLabel"
+            "InlineErrorLabel" if state in ("mismatch", "missing", "unreachable") else "HintLabel"
         )
         self.integrity_label.style().unpolish(self.integrity_label)
         self.integrity_label.style().polish(self.integrity_label)

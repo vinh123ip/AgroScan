@@ -26,7 +26,13 @@ from agroscan.services.backup_restore_service import (  # noqa: E402
     verify_restored_environment,
 )
 from agroscan.services.database import DbConfig, resolve_db_config  # noqa: E402
-from agroscan.services.evidence_service import resolve_storage_root  # noqa: E402
+from agroscan.services.evidence_service import resolve_storage_backend, resolve_storage_root  # noqa: E402
+from agroscan.services.minio_storage_service import (  # noqa: E402
+    MinioConfig,
+    resolve_minio_config,
+    validate_bucket_name,
+    validate_minio_endpoint,
+)
 
 
 def _add_shared_db_args(parser: argparse.ArgumentParser) -> None:
@@ -35,6 +41,15 @@ def _add_shared_db_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--db-user", default=None, help="Application DB username (never pass password on CLI).")
     parser.add_argument("--admin-env", default=None, help="Optional path to local-db-dev.env for admin credentials.")
     parser.add_argument("--backup-dir", required=True, help="Directory holding backup_manifest.json and db.dump.")
+    parser.add_argument(
+        "--storage-backend",
+        choices=("local_smb", "minio"),
+        default=None,
+        help="Evidence storage backend (default resolved from env/.env/settings).",
+    )
+    parser.add_argument("--minio-endpoint", default=None, help="MinIO endpoint host:port (credentials stay in .env).")
+    parser.add_argument("--minio-bucket", default=None, help="Source MinIO bucket name.")
+    parser.add_argument("--minio-secure", action="store_true", default=None, help="Use HTTPS for MinIO connection.")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -76,6 +91,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_restore.add_argument(
         "--target-storage-root", required=True, help="Isolated target captures directory."
     )
+    p_restore.add_argument(
+        "--target-minio-bucket",
+        default=None,
+        help="Isolated target MinIO bucket name (required when restoring with --storage-backend minio).",
+    )
 
     p_verify = subparsers.add_parser(
         "verify", help="Verify table counts, restored files, and RSA-PSS signatures."
@@ -84,6 +104,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_verify.add_argument("--target-db", required=True, help="Restored target database name.")
     p_verify.add_argument(
         "--target-storage-root", required=True, help="Restored target captures directory."
+    )
+    p_verify.add_argument(
+        "--target-minio-bucket",
+        default=None,
+        help="Restored target MinIO bucket name (for MinIO verification).",
     )
 
     return parser
@@ -108,6 +133,32 @@ def _resolve_app_config(
     )
 
 
+def _resolve_minio_cli_config(
+    args: argparse.Namespace,
+    *,
+    bucket_override: Optional[str] = None,
+    require_explicit_target: bool = False,
+) -> Optional[MinioConfig]:
+    backend = args.storage_backend or resolve_storage_backend()
+    if backend != "minio" and not bucket_override and not args.minio_endpoint and not args.minio_bucket:
+        return None
+    if require_explicit_target and not bucket_override:
+        raise ValueError("--target-minio-bucket is required for MinIO restore/verify.")
+    base = resolve_minio_config()
+    endpoint = validate_minio_endpoint(args.minio_endpoint or base.endpoint)
+    bucket = validate_bucket_name(bucket_override or args.minio_bucket or base.bucket)
+    secure = bool(args.minio_secure) if args.minio_secure is not None else base.secure
+    return MinioConfig(
+        endpoint=endpoint,
+        bucket=bucket,
+        access_key=base.access_key,
+        secret_key=base.secret_key,
+        secure=secure,
+        region=base.region,
+        object_lock=base.object_lock,
+    )
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -121,10 +172,11 @@ def main(argv: Optional[list[str]] = None) -> int:
                 db_user=args.db_user,
             )
             admin_cfg = resolve_admin_db_config(src_cfg, env_path=args.admin_env)
+            minio_cfg = _resolve_minio_cli_config(args)
             storage_root = (
                 Path(args.storage_root)
                 if args.storage_root
-                else resolve_storage_root()
+                else (None if minio_cfg is not None else resolve_storage_root())
             )
             manifest = create_venue_backup(
                 src_cfg,
@@ -132,6 +184,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 Path(args.backup_dir),
                 admin_db_config=admin_cfg,
                 ai_manifest_path=args.ai_manifest,
+                minio_config=minio_cfg,
             )
             print(json.dumps({"status": "ok", "command": "backup", "manifest": asdict(manifest)}, indent=2, ensure_ascii=False))
             return 0
@@ -154,6 +207,16 @@ def main(argv: Optional[list[str]] = None) -> int:
                 db_user=args.db_user,
             )
             admin_cfg = resolve_admin_db_config(target_cfg, env_path=args.admin_env)
+            backend = args.storage_backend or resolve_storage_backend()
+            target_minio_cfg = (
+                _resolve_minio_cli_config(
+                    args,
+                    bucket_override=args.target_minio_bucket,
+                    require_explicit_target=True,
+                )
+                if (backend == "minio" or args.target_minio_bucket)
+                else None
+            )
             report = restore_to_isolated_target(
                 Path(args.backup_dir),
                 target_cfg,
@@ -161,6 +224,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 source_db_config=src_guard_cfg,
                 source_storage_root=args.storage_root,
                 admin_db_config=admin_cfg,
+                target_minio_config=target_minio_cfg,
+                source_minio_bucket=args.minio_bucket,
             )
             print(json.dumps({"status": "ok", "command": "restore", "report": asdict(report)}, indent=2, ensure_ascii=False))
             return 0
@@ -173,11 +238,22 @@ def main(argv: Optional[list[str]] = None) -> int:
                 db_user=args.db_user,
             )
             admin_cfg = resolve_admin_db_config(target_cfg, env_path=args.admin_env)
+            backend = args.storage_backend or resolve_storage_backend()
+            target_minio_cfg = (
+                _resolve_minio_cli_config(
+                    args,
+                    bucket_override=args.target_minio_bucket,
+                    require_explicit_target=True,
+                )
+                if (backend == "minio" or args.target_minio_bucket)
+                else None
+            )
             report = verify_restored_environment(
                 Path(args.backup_dir),
                 target_cfg,
                 Path(args.target_storage_root),
                 admin_db_config=admin_cfg,
+                target_minio_config=target_minio_cfg,
             )
             payload = {
                 "status": "ok" if report.passed else "failed",

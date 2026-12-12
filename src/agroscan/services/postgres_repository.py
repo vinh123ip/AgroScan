@@ -22,7 +22,16 @@ from agroscan.models.user_models import Role, User
 from agroscan.models.vlm_models import VlmSchemaError, parse_vlm_response
 from agroscan.services.catalog_validation import validate_product
 from agroscan.services.database import DbConfig, get_connection, resolve_db_config
-from agroscan.services.evidence_service import verify_evidence_integrity
+from agroscan.services.evidence_service import (
+    resolve_storage_backend,
+    verify_evidence_integrity,
+    verify_evidence_status,
+)
+from agroscan.services.minio_storage_service import (
+    MinioEvidenceClient,
+    MinioStorageError,
+    resolve_minio_config,
+)
 from agroscan.services.order_import import (
     ImportFileError,
     ImportIssue,
@@ -760,7 +769,8 @@ class PostgresRepository:
             cur.execute("""
                 SELECT im.id, coalesce(im.captured_at,im.received_at), im.object_key, im.sha256,
                        im.width_px, im.height_px, im.source_kind, im.usage_context,
-                       g.batch_no, im.is_count_image, coalesce(g.coverage_note, '')
+                       g.batch_no, im.is_count_image, coalesce(g.coverage_note, ''),
+                       coalesce(im.annotated_key, '')
                 FROM agroscan.inspection_images im
                 JOIN agroscan.inspection_batches g ON g.id=im.batch_id
                 WHERE im.id=ANY(%s)
@@ -770,8 +780,9 @@ class PostgresRepository:
                     _local(ts), False, key, digest, width, height,
                     source, context == "demo",
                     batch_no=batch_no, is_count_image=bool(is_count), coverage_note=cov_note,
+                    annotated_key=annot_key or "",
                 )
-                for image_id, ts, key, digest, width, height, source, context, batch_no, is_count, cov_note in cur.fetchall()
+                for image_id, ts, key, digest, width, height, source, context, batch_no, is_count, cov_note, annot_key in cur.fetchall()
             }
             cur.execute("""
                 SELECT a.target_key,a.id,a.occurred_at,a.action,u.login,u.role,u.can_review,
@@ -959,16 +970,30 @@ class PostgresRepository:
             batch = cur.fetchone()[0]
             batch_ids.append(batch)
 
+            storage_mode = resolve_storage_backend()
+            minio_client = (
+                MinioEvidenceClient(resolve_minio_config())
+                if (storage_mode == "minio" and scope != "demo")
+                else None
+            )
             count_image_id = None
             for image in batch_items:
                 is_cnt = image is count
+                if minio_client is not None and not image.demo_image:
+                    if not (image.relative_path or "").strip():
+                        raise MinioStorageError("Cannot submit inspection without a persisted MinIO object_key.")
+                    if not minio_client.object_exists(image.relative_path):
+                        raise MinioStorageError(
+                            f"MinIO evidence object missing before DB submission: {image.relative_path}"
+                        )
+                annot_val = (image.annotated_key or "").strip() or None
                 cur.execute("""
                     INSERT INTO agroscan.inspection_images
                         (batch_id,is_count_image,object_key,sha256,width_px,height_px,captured_at,
-                         source_kind,usage_context)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
+                         annotated_key,source_kind,usage_context)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
                 """, (batch, is_cnt, image.relative_path, image.sha256, image.width_px,
-                      image.height_px, image.captured_at.astimezone(), image.source_kind, scope))
+                      image.height_px, image.captured_at.astimezone(), annot_val, image.source_kind, scope))
                 image_id = cur.fetchone()[0]
                 if is_cnt:
                     count_image_id = image_id
@@ -2105,7 +2130,7 @@ class PostgresRepository:
                            im.id, im.is_count_image, im.source_kind, im.usage_context,
                            im.width_px, im.height_px,
                            coalesce(im.captured_at, im.received_at),
-                           im.object_key, im.sha256,
+                           im.object_key, coalesce(im.annotated_key, ''), im.sha256,
                            coalesce(u.total_units, 0),
                            coalesce(u.green_cnt, 0), coalesce(u.yellow_cnt, 0), coalesce(u.red_cnt, 0)
                     FROM agroscan.inspection_images im
@@ -2127,7 +2152,7 @@ class PostgresRepository:
                 """, (scoped_inspection_ids,))
                 for (
                     insp_id, order_code, box_no, total_boxes, batch_no, cov_note,
-                    img_id, is_count, src_kind, usage_ctx, w_px, h_px, ts, obj_key, sha,
+                    img_id, is_count, src_kind, usage_ctx, w_px, h_px, ts, obj_key, annot_key, sha,
                     u_tot, g_cnt, y_cnt, r_cnt,
                 ) in cur.fetchall():
                     qr_label = BoxCode(order_code.upper(), int(box_no), int(total_boxes)).text
@@ -2145,6 +2170,7 @@ class PostgresRepository:
                         "warnings": f"G:{g_cnt} / Y:{y_cnt} / R:{r_cnt}" if is_count else "Supporting view",
                         "captured_at": _local(ts) if ts else None,
                         "object_key": obj_key,
+                        "annotated_key": annot_key or "—",
                         "sha256": sha,
                     })
 
@@ -2551,4 +2577,64 @@ class PostgresRepository:
                 if len(events) >= row_limit:
                     break
         return events
+
+    def verify_lot_decision_evidence(
+        self,
+        lot_id: int,
+        decision_version: Optional[int] = None,
+        *,
+        settings=None,
+        storage_root: Optional[Union[Path, str]] = None,
+    ) -> dict[str, object]:
+        """Re-hash every original object referenced by a signed ``lot_decisions`` manifest."""
+        with self._connection() as conn, conn.cursor() as cur:
+            if decision_version is None:
+                cur.execute("""
+                    SELECT version, manifest_bytes
+                    FROM agroscan.latest_lot_decisions
+                    WHERE lot_id = %s
+                """, (lot_id,))
+            else:
+                cur.execute("""
+                    SELECT version, manifest_bytes
+                    FROM agroscan.lot_decisions
+                    WHERE lot_id = %s AND version = %s
+                """, (lot_id, int(decision_version)))
+            row = cur.fetchone()
+            if row is None:
+                raise ValueError(f"Signed lot decision not found for lot_id={lot_id}, version={decision_version}.")
+            ver, manifest_raw = int(row[0]), bytes(row[1])
+
+        manifest = json.loads(manifest_raw.decode("utf-8"))
+        items: list[dict[str, object]] = []
+        counts = {"matching": 0, "missing": 0, "mismatch": 0, "unreachable": 0}
+        for slot in manifest.get("slots", []) or []:
+            if not isinstance(slot, dict):
+                continue
+            for orig in slot.get("originals", []) or []:
+                if not isinstance(orig, dict):
+                    continue
+                obj_key = str(orig.get("object_key", "")).strip()
+                expected_sha = str(orig.get("sha256", "")).strip().lower()
+                ev = EvidenceImage(relative_path=obj_key, sha256=expected_sha)
+                status = verify_evidence_status(ev, storage_root=storage_root, settings=settings)
+                bucket_key = status if status in counts else "mismatch"
+                counts[bucket_key] += 1
+                items.append({
+                    "slot": slot.get("slot"),
+                    "attempt_id": slot.get("attempt_id"),
+                    "image_id": orig.get("image_id"),
+                    "object_key": obj_key,
+                    "expected_sha256": expected_sha,
+                    "status": status,
+                })
+        total = len(items)
+        return {
+            "lot_id": int(lot_id),
+            "decision_version": ver,
+            "passed": total > 0 and counts["matching"] == total,
+            "total": total,
+            **counts,
+            "items": items,
+        }
 

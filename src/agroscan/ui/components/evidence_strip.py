@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from agroscan.models.inspection_models import EvidenceImage
-from agroscan.services.evidence_service import load_evidence_qimage, verify_evidence_integrity
+from agroscan.services.evidence_service import load_evidence_qimage, verify_evidence_status
 from agroscan.services.i18n import language_manager, tr
 
 
@@ -309,7 +309,8 @@ class EvidenceStrip(QWidget):
         self._thumbs.append(thumb)
         state = "unchecked"
         if self._compact and item.relative_path and item.sha256:
-            state = "verified" if verify_evidence_integrity(item) else "mismatch"
+            status = verify_evidence_status(item)
+            state = "verified" if status == "matching" else status
         self._integrity.append(state)
         self._render_thumb_visual(index)
         thumb.clicked.connect(lambda i=index: self.open_viewer(i))

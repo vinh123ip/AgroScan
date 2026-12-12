@@ -13,6 +13,7 @@ from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, QSize, Qt, QThre
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtMultimedia import QMediaDevices
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -32,6 +33,7 @@ from agroscan.services import connection_checker
 from agroscan.services.app_settings import AppSettings, ConnectionSettings
 from agroscan.services.connection_checker import CheckResult
 from agroscan.services.i18n import SUPPORTED_LANGUAGES, language_manager, set_language, tr
+from agroscan.services.minio_storage_service import has_minio_credentials
 from agroscan.ui.components.page_layout import (
     LinkButton,
     PageHeader,
@@ -304,10 +306,22 @@ class ConnectionSettingsForm(QWidget):
         ai_card.body.addLayout(self._make_test_row("ai", "Test Connection"))
         adv_layout.addWidget(ai_card)
 
-        # Image storage
-        storage_card = SectionCard("Image Storage (SMB Share)")
+        # Image storage (Local/SMB or MinIO S3)
+        self.storage_card = SectionCard("Image Storage (MinIO S3 / SMB Share)")
         storage_form = self._make_form()
-        path_row = QHBoxLayout()
+
+        self.storage_backend_combo = QComboBox()
+        self.storage_backend_combo.setObjectName("FormCombo")
+        self.storage_backend_combo.setMinimumWidth(0)
+        self.storage_backend_combo.addItem(tr("settings.storage_backend.local_smb"), userData="local_smb")
+        self.storage_backend_combo.addItem(tr("settings.storage_backend.minio"), userData="minio")
+        self.lbl_storage_backend = self._label(tr("settings.storage_backend"))
+        storage_form.addRow(self.lbl_storage_backend, self.storage_backend_combo)
+
+        self.smb_path_row_widget = QWidget()
+        path_row = QHBoxLayout(self.smb_path_row_widget)
+        path_row.setContentsMargins(0, 0, 0, 0)
+        path_row.setSpacing(8)
         self.storage_path = self._make_line(r"e.g. \\SERVER_IP\AgroScan_Data")
         browse = QPushButton("Browse…")
         browse.setObjectName("SecondaryButton")
@@ -315,10 +329,26 @@ class ConnectionSettingsForm(QWidget):
         browse.clicked.connect(self._on_browse_storage)
         path_row.addWidget(self.storage_path)
         path_row.addWidget(browse)
-        storage_form.addRow(self._label("Folder"), path_row)
-        storage_card.body.addLayout(storage_form)
-        storage_card.body.addLayout(self._make_test_row("storage", "Test Access"))
-        adv_layout.addWidget(storage_card)
+        self.lbl_storage_folder = self._label("Folder")
+        storage_form.addRow(self.lbl_storage_folder, self.smb_path_row_widget)
+
+        self.minio_endpoint = self._make_line("e.g. 192.168.1.10:9000")
+        self.minio_bucket = self._make_line("agroscan-evidence")
+        self.minio_secure = QCheckBox(tr("settings.minio_tls"))
+        self.minio_creds_status = QLabel("")
+        self.minio_creds_status.setObjectName("HintLabel")
+        self.minio_creds_status.setWordWrap(True)
+        self.lbl_minio_endpoint = self._label(tr("settings.minio_endpoint"))
+        self.lbl_minio_bucket = self._label(tr("settings.minio_bucket"))
+        self.lbl_minio_creds = self._label(tr("settings.minio_creds"))
+        storage_form.addRow(self.lbl_minio_endpoint, self.minio_endpoint)
+        storage_form.addRow(self.lbl_minio_bucket, self.minio_bucket)
+        storage_form.addRow(self._label(""), self.minio_secure)
+        storage_form.addRow(self.lbl_minio_creds, self.minio_creds_status)
+
+        self.storage_card.body.addLayout(storage_form)
+        self.storage_card.body.addLayout(self._make_test_row("storage", "Test Access"))
+        adv_layout.addWidget(self.storage_card)
 
         layout.addWidget(self.advanced_container)
         self._apply_advanced_visibility()
@@ -358,6 +388,9 @@ class ConnectionSettingsForm(QWidget):
         self.db_port.valueChanged.connect(lambda _: self._refresh_health_subtitles())
         self.ai_url.textChanged.connect(self._refresh_health_subtitles)
         self.storage_path.textChanged.connect(self._refresh_health_subtitles)
+        self.storage_backend_combo.currentIndexChanged.connect(self._on_storage_backend_changed)
+        self.minio_endpoint.textChanged.connect(self._refresh_health_subtitles)
+        self.minio_bucket.textChanged.connect(self._refresh_health_subtitles)
 
         self.btn_test_all.clicked.connect(self._on_test_all)
         self.btn_reset.clicked.connect(self.load)
@@ -385,6 +418,26 @@ class ConnectionSettingsForm(QWidget):
             tr("settings.collapse_edit") if self._advanced_expanded else tr("settings.expand_edit")
         )
 
+    def _on_storage_backend_changed(self, _index: int = 0) -> None:
+        is_minio = (self.storage_backend_combo.currentData() or "local_smb") == "minio"
+        for widget in (self.lbl_storage_folder, self.smb_path_row_widget):
+            widget.setVisible(not is_minio)
+        for widget in (
+            self.lbl_minio_endpoint,
+            self.minio_endpoint,
+            self.lbl_minio_bucket,
+            self.minio_bucket,
+            self.minio_secure,
+            self.lbl_minio_creds,
+            self.minio_creds_status,
+        ):
+            widget.setVisible(is_minio)
+        has_ak, has_sk = has_minio_credentials()
+        self.minio_creds_status.setText(
+            tr("settings.minio_creds_ok") if (has_ak and has_sk) else tr("settings.minio_creds_missing")
+        )
+        self._refresh_health_subtitles()
+
     def _refresh_health_subtitles(self) -> None:
         host = self.db_host.text().strip() or "127.0.0.1"
         self._health_tiles["db"].set_subtitle(f"{host}:{self.db_port.value()}")
@@ -392,11 +445,16 @@ class ConnectionSettingsForm(QWidget):
         parsed = urlparse(raw_ai)
         ai_sub = parsed.netloc or raw_ai
         self._health_tiles["ai"].set_subtitle(ai_sub)
-        raw_st = self.storage_path.text().strip()
-        if not raw_st or "SERVER_IP" in raw_st:
-            st_sub = "Local / SMB Share"
+        if (self.storage_backend_combo.currentData() or "local_smb") == "minio":
+            ep = self.minio_endpoint.text().strip() or "127.0.0.1:9000"
+            bkt = self.minio_bucket.text().strip() or "agroscan-evidence"
+            st_sub = f"MinIO · {ep}/{bkt}"
         else:
-            st_sub = raw_st if len(raw_st) <= 28 else f"…{raw_st[-26:]}"
+            raw_st = self.storage_path.text().strip()
+            if not raw_st or "SERVER_IP" in raw_st:
+                st_sub = "Local / SMB Share"
+            else:
+                st_sub = raw_st if len(raw_st) <= 28 else f"…{raw_st[-26:]}"
         self._health_tiles["storage"].set_subtitle(st_sub)
 
     def retranslate_ui(self, _lang: str = "") -> None:
@@ -413,6 +471,13 @@ class ConnectionSettingsForm(QWidget):
         self.theme_combo.setItemText(1, tr("settings.theme.dark"))
         self.adv_title_lbl.setText(tr("settings.advanced_title"))
         self.adv_env_badge.setText(tr("settings.env_badge"))
+        self.lbl_storage_backend.setText(tr("settings.storage_backend"))
+        self.storage_backend_combo.setItemText(0, tr("settings.storage_backend.local_smb"))
+        self.storage_backend_combo.setItemText(1, tr("settings.storage_backend.minio"))
+        self.lbl_minio_endpoint.setText(tr("settings.minio_endpoint"))
+        self.lbl_minio_bucket.setText(tr("settings.minio_bucket"))
+        self.minio_secure.setText(tr("settings.minio_tls"))
+        self.lbl_minio_creds.setText(tr("settings.minio_creds"))
         self._apply_advanced_visibility()
         self.btn_test_all.setText(tr("settings.test_all"))
         self.btn_reset.setText(tr("settings.revert"))
@@ -470,12 +535,19 @@ class ConnectionSettingsForm(QWidget):
         self.ai_model.setText(cfg.ai_model or "auto")
         self.ai_timeout.setValue(cfg.ai_timeout_s)
         self.storage_path.setText(cfg.storage_path)
+        backend_idx = self.storage_backend_combo.findData(cfg.storage_backend)
+        self.storage_backend_combo.blockSignals(True)
+        self.storage_backend_combo.setCurrentIndex(max(backend_idx, 0))
+        self.storage_backend_combo.blockSignals(False)
+        self.minio_endpoint.setText(cfg.minio_endpoint)
+        self.minio_bucket.setText(cfg.minio_bucket)
+        self.minio_secure.setChecked(bool(cfg.minio_secure))
         self.station_name.setText(cfg.station_name)
         self._fill_cameras(cfg.camera_id)
         lang_idx = self.language_combo.findData(cfg.language)
         self.language_combo.setCurrentIndex(max(lang_idx, 0))
         self._sync_theme_combo(cfg.theme)
-        self._refresh_health_subtitles()
+        self._on_storage_backend_changed()
         self.saved_label.setText("")
 
     def current_settings(self) -> ConnectionSettings:
@@ -488,6 +560,10 @@ class ConnectionSettingsForm(QWidget):
             ai_timeout_s=self.ai_timeout.value(),
             ai_model=self.ai_model.text().strip() or "auto",
             storage_path=self.storage_path.text().strip(),
+            storage_backend=str(self.storage_backend_combo.currentData() or "local_smb"),
+            minio_endpoint=self.minio_endpoint.text().strip() or "127.0.0.1:9000",
+            minio_bucket=self.minio_bucket.text().strip() or "agroscan-evidence",
+            minio_secure=self.minio_secure.isChecked(),
             camera_id=self._current_camera_id(),
             station_name=self.station_name.text().strip() or "STATION-01",
             language=self.language_combo.currentData() or "en",
@@ -556,7 +632,7 @@ class ConnectionSettingsForm(QWidget):
                 user=cfg.db_user,
             ),
             "ai": lambda: connection_checker.check_ai_service(cfg.ai_url, cfg.ai_timeout_s),
-            "storage": lambda: connection_checker.check_storage(cfg.storage_path),
+            "storage": lambda: connection_checker.check_storage(cfg.storage_path, settings=cfg),
         }
         self._test_buttons[key].setEnabled(False)
         self._set_status(key, "running", "Testing…")

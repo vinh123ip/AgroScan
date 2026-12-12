@@ -14,11 +14,17 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 from urllib.parse import urlparse
 
-
+from agroscan.services.app_settings import ConnectionSettings
 from agroscan.services.database import DbConfig, test_connection as pg_test_connection
-from agroscan.services.storage_service import is_placeholder_smb_path, probe_storage_access
+from agroscan.services.minio_storage_service import MinioConfig
+from agroscan.services.storage_service import (
+    is_placeholder_smb_path,
+    probe_minio_access,
+    probe_storage_access,
+)
 
 
 @dataclass
@@ -77,7 +83,45 @@ def check_ai_service(url: str, timeout_s: float = 5.0) -> CheckResult:
         return CheckResult(False, f"No response from service — {reason}")
 
 
-def check_storage(path: str) -> CheckResult:
+def check_minio(
+    endpoint: str,
+    bucket: str,
+    *,
+    secure: bool = False,
+    region: str = "us-east-1",
+    timeout_s: float = 3.0,
+) -> CheckResult:
+    """Check MinIO S3 endpoint reachability, credentials, and bucket access."""
+    from agroscan.services.minio_storage_service import resolve_minio_config
+
+    base = resolve_minio_config()
+    cfg = MinioConfig(
+        endpoint=endpoint.strip() or base.endpoint,
+        bucket=bucket.strip() or base.bucket,
+        access_key=base.access_key,
+        secret_key=base.secret_key,
+        secure=bool(secure),
+        region=region.strip() or base.region,
+        connect_timeout_s=timeout_s,
+        read_timeout_s=max(timeout_s, 5.0),
+    )
+    probe = probe_minio_access(cfg, timeout_s=timeout_s)
+    return CheckResult(probe.ok, probe.message)
+
+
+def check_storage(
+    path: str,
+    *,
+    settings: Optional[ConnectionSettings] = None,
+) -> CheckResult:
+    """Verify configured image storage (MinIO S3 or SMB/local folder)."""
+    if settings is not None and str(settings.storage_backend).strip().lower() == "minio":
+        return check_minio(
+            settings.minio_endpoint,
+            settings.minio_bucket,
+            secure=settings.minio_secure,
+            region=settings.minio_region,
+        )
     cleaned = path.strip()
     if not cleaned:
         return CheckResult(False, "Path is empty.")

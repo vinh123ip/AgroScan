@@ -64,7 +64,11 @@ from agroscan.models.inspection_models import (
 from agroscan.models.vlm_models import VlmAnalysis
 from agroscan.services import mock_ai, rule_engine, vlm_client
 from agroscan.services.app_settings import AppSettings
-from agroscan.services.evidence_service import capture_and_save_evidence, load_evidence_qimage
+from agroscan.services.evidence_service import (
+    capture_and_save_evidence,
+    load_evidence_qimage,
+    save_annotated_derivative,
+)
 from agroscan.services.i18n import language_manager, tr
 from agroscan.services.container_classifier import ContainerCheckResult
 from agroscan.services.khang_ai_adapter import KhangAiAdapter
@@ -2237,6 +2241,9 @@ class LiveInspectionPage(QWidget):
                 batch_no=batch_no,
                 is_count_image=is_count,
                 coverage_note=note,
+                usage_context="demo" if demo else "operational",
+                source_kind=source,
+                model_version=self._session.product.model_file or "",
             )
         except (OSError, ValueError, RuntimeError) as exc:
             self.show_error(f"Could not save original evidence: {exc}")
@@ -2341,6 +2348,19 @@ class LiveInspectionPage(QWidget):
         self.btn_deep.setText(tr("live.deep_btn"))
         if self._capture_analysis_error is not None:
             self._failed_evidence_items.add(id(item))
+        elif display_image is not image and item.relative_path:
+            try:
+                save_annotated_derivative(display_image, item, settings=self._settings)
+            except Exception as deriv_exc:  # noqa: BLE001
+                self._session_audit.append(
+                    AuditEvent(
+                        action="Annotated Derivative Warning",
+                        actor=self._session.inspector,
+                        role="Inspector",
+                        timestamp=datetime.now(),
+                        details=f"Original preserved ({item.sha256[:12]}…); annotated upload skipped: {deriv_exc}",
+                    )
+                )
         self._evidence.append(item)
         self._images.append(display_image)
         self._refresh_evidence_strip()

@@ -45,6 +45,7 @@ Chỉ ghi **quyết định đã được người dùng duyệt**. AI đọc t�
 | D-035 | **Giao diện song ngữ EN / VI (`i18n.py`) & Xuất báo cáo tiếng Anh:** Cho phép chuyển đổi EN/VI trực tiếp giữa phiên làm việc mà không mất dữ liệu đang nhập; Excel/PDF luôn xuất cột kết quả chuẩn tiếng Anh | 25/11/2026 | |
 | D-036 | **Maker-Checker độc lập & Hồ sơ ký bất biến:** Người nộp thùng không thể tự duyệt thùng đó; `add_attributed_note` chỉ ghi thêm vào `audit_logs` mà không thay đổi `lot_decisions.manifest_bytes` hay chữ ký RSA-PSS/SHA-256 | 25/11/2026 | |
 | D-037 | **Tài liệu tập trung duy nhất:** Hợp nhất toàn bộ hướng dẫn cài đặt, DB v1.2, test thủ công/tự động và kịch bản demo về `docs/HUONG_DAN_KIEM_THU.md`; nhánh phát triển duy trì song song `main` và `develop` trên `origin` | 26/11/2026 | |
+| D-038 | **Tích hợp MinIO S3 cho mô hình bảo vệ 2 máy qua LAN (`storage_backend` kép):** Giữ `local_smb` mặc định cho `--demo`/offline test, bật `minio` fail-closed khi kết nối Server PC Case (`originals/` bất biến tách khỏi `annotated/`), kèm FastAPI `/health` (`server/health_api.py`), `docker-compose.yml` + `scripts/run_minio_local.ps1` và backup/restore đồng bộ PostgreSQL + MinIO | 12/12/2026 | Đóng các thẻ `3.1.4.1`, `3.1.5.1`, `3.4.5.4`, `3.4.5.6`, `3.6.5.4`, `3.6.6.2` |
 
 ---
 

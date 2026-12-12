@@ -54,6 +54,11 @@ def _env_default_settings() -> dict[str, object]:
         ("AGROSCAN_AI_TIMEOUT_S", "ai_timeout_s", int),
         ("AGROSCAN_AI_MODEL", "ai_model", str),
         ("AGROSCAN_STORAGE_PATH", "storage_path", str),
+        ("AGROSCAN_STORAGE_BACKEND", "storage_backend", str),
+        ("AGROSCAN_MINIO_ENDPOINT", "minio_endpoint", str),
+        ("AGROSCAN_MINIO_BUCKET", "minio_bucket", str),
+        ("AGROSCAN_MINIO_SECURE", "minio_secure", lambda s: _coerce_bool(s, False)),
+        ("AGROSCAN_MINIO_REGION", "minio_region", str),
         ("AGROSCAN_STATION_NAME", "station_name", str),
         ("AGROSCAN_LANGUAGE", "language", str),
         ("AGROSCAN_UI_SCALE", "ui_scale", int),
@@ -79,6 +84,11 @@ class ConnectionSettings:
     ai_timeout_s: int = 10
     ai_model:     str = "auto"
     storage_path: str = r"\\SERVER_IP\AgroScan_Data"
+    storage_backend: str = "local_smb"
+    minio_endpoint: str = "127.0.0.1:9000"
+    minio_bucket: str = "agroscan-evidence"
+    minio_secure: bool = False
+    minio_region: str = "us-east-1"
     camera_id:    str = ""            # Rỗng = camera mặc định của hệ thống
     station_name: str = "STATION-01"
     language:     str = "en"
@@ -139,11 +149,17 @@ class AppSettings:
         for f in fields(ConnectionSettings):
             default = env_overrides.get(f.name, getattr(defaults, f.name))
             raw = self._store.value(f.name, default)
+            field_default = getattr(defaults, f.name)
             try:
-                values[f.name] = type(getattr(defaults, f.name))(raw)
+                if isinstance(field_default, bool):
+                    values[f.name] = _coerce_bool(raw, bool(default))
+                else:
+                    values[f.name] = type(field_default)(raw)
             except (TypeError, ValueError):
                 values[f.name] = default
         self._store.endGroup()
+        backend = str(values.get("storage_backend", "local_smb")).strip().lower()
+        values["storage_backend"] = "minio" if backend == "minio" else "local_smb"
         if values.get("ui_scale") not in UI_SCALE_OPTIONS:
             values["ui_scale"] = 100
         return ConnectionSettings(**values)

@@ -47,6 +47,18 @@ from psycopg2.extensions import connection as PgConnection
 from agroscan.services.database import DbConfig, get_connection, parse_env_file, resolve_db_config
 from agroscan.services.evidence_service import DEFAULT_CAPTURES_DIR
 from agroscan.services.khang_ai_adapter import resolve_khang_manifest
+from agroscan.services.minio_storage_service import (
+    MinioConfig,
+    MinioEvidenceClient,
+    validate_bucket_name,
+)
+from agroscan.services.minio_storage_service import (
+    MinioConfig,
+    MinioEvidenceClient,
+    MinioStorageError,
+    resolve_minio_config,
+    validate_bucket_name,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 LAB_ROOT = Path(__file__).resolve().parents[4]
@@ -74,6 +86,12 @@ CORE_TABLES: tuple[str, ...] = (
 
 PROTECTED_DB_NAMES: frozenset[str] = frozenset(
     {"agroscan", "agroscan_dev", "postgres", "template0", "template1"}
+)
+PROTECTED_MINIO_BUCKETS: frozenset[str] = frozenset(
+    {"agroscan-evidence", "agroscan", "production"}
+)
+PROTECTED_MINIO_BUCKETS: frozenset[str] = frozenset(
+    {"agroscan-evidence", "agroscan", "production"}
 )
 
 _DB_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
@@ -107,6 +125,9 @@ class BackupManifest:
     khang_ai_manifest_sha256: Optional[str] = None
     images: list[dict[str, Any]] = field(default_factory=list)
     manifest_path: str = ""
+    storage_backend: str = "local_smb"
+    source_minio_endpoint: Optional[str] = None
+    source_minio_bucket: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -119,6 +140,8 @@ class RestoreReport:
     restored_image_count: int
     table_counts: dict[str, int]
     restored_at: str
+    storage_backend: str = "local_smb"
+    target_minio_bucket: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -136,6 +159,8 @@ class VerificationReport:
     decisions_checked: int
     signature_failures: list[dict[str, Any]]
     warnings: list[str]
+    storage_backend: str = "local_smb"
+    target_minio_bucket: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -1253,29 +1278,48 @@ def _backup_publication_lock(resolved_backup: Path):
 
 def create_venue_backup(
     db_config: DbConfig,
-    storage_root: Union[Path, str],
+    storage_root: Optional[Union[Path, str]],
     backup_dir: Union[Path, str],
     *,
     admin_db_config: Optional[DbConfig] = None,
     ai_manifest_path: Optional[Union[Path, str]] = None,
+    minio_config: Optional[MinioConfig] = None,
 ) -> BackupManifest:
     """Create an immutable backup bundle (``db.dump``, ``captures/``, ``backup_manifest.json``)."""
     source_dbname = _validate_dbname(db_config.dbname, label="source_dbname")
-    src_storage = Path(storage_root)
-    if not src_storage.is_dir():
-        raise FileNotFoundError(f"Source storage_root does not exist: {src_storage}")
-
-    resolved_storage = src_storage.resolve()
     dst_backup = Path(backup_dir)
     resolved_backup = dst_backup.resolve()
-    if (
-        resolved_backup == resolved_storage
-        or resolved_backup.is_relative_to(resolved_storage)
-        or resolved_storage.is_relative_to(resolved_backup)
-    ):
-        raise ValueError(
-            f"backup_dir ({resolved_backup}) must not overlap source storage_root ({resolved_storage})."
-        )
+
+    src_storage: Optional[Path] = None
+    resolved_storage_str = ""
+    if minio_config is None:
+        if storage_root is None or not str(storage_root).strip():
+            raise FileNotFoundError("Source storage_root must be provided for local_smb backup.")
+        src_storage = Path(storage_root)
+        if not src_storage.is_dir():
+            raise FileNotFoundError(f"Source storage_root does not exist: {src_storage}")
+        resolved_storage = src_storage.resolve()
+        resolved_storage_str = str(resolved_storage)
+        if (
+            resolved_backup == resolved_storage
+            or resolved_backup.is_relative_to(resolved_storage)
+            or resolved_storage.is_relative_to(resolved_backup)
+        ):
+            raise ValueError(
+                f"backup_dir ({resolved_backup}) must not overlap source storage_root ({resolved_storage})."
+            )
+    else:
+        resolved_storage_str = minio_config.safe_label()
+        if storage_root is not None and str(storage_root).strip():
+            cand_storage = Path(storage_root).resolve()
+            if (
+                resolved_backup == cand_storage
+                or resolved_backup.is_relative_to(cand_storage)
+                or cand_storage.is_relative_to(resolved_backup)
+            ):
+                raise ValueError(
+                    f"backup_dir ({resolved_backup}) must not overlap source storage_root ({cand_storage})."
+                )
 
     effective_admin = admin_db_config or resolve_admin_db_config(db_config)
     effective_admin = DbConfig(
@@ -1328,7 +1372,26 @@ def create_venue_backup(
                 except psycopg2.Error:
                     snapshot_id = None
 
-            storage_files = _collect_storage_files(src_storage)
+            storage_files: list[tuple[str, Path]] = []
+            db_image_rows: list[tuple[str, str, str]] = []
+            if minio_config is None:
+                assert src_storage is not None
+                storage_files = _collect_storage_files(src_storage)
+            else:
+                with snap_conn.cursor() as im_cur:
+                    im_cur.execute(
+                        """
+                        SELECT object_key, sha256, coalesce(annotated_key, '')
+                        FROM agroscan.inspection_images
+                        WHERE object_key NOT LIKE %s
+                        ORDER BY id
+                        """,
+                        (_DEMO_SEED_PREFIX + "%",),
+                    )
+                    db_image_rows = [
+                        (str(obj_k), str(sha).strip().lower(), str(ann_k).strip())
+                        for obj_k, sha, ann_k in im_cur.fetchall()
+                    ]
             pg_dump_bin = resolve_pg_tool("pg_dump")
             dump_args = build_pg_dump_args(
                 pg_dump_bin, dump_cfg, tmp_dump_path, snapshot_id=snapshot_id
@@ -1344,31 +1407,79 @@ def create_venue_backup(
 
         captures_stage_dir.mkdir(parents=True, exist_ok=True)
         images_meta: list[dict[str, Any]] = []
-        for rel_posix, src_file in storage_files:
-            _, parts = _validate_relative_posix_path(rel_posix, label="storage_file")
-            dst_file = _resolve_safe_child(captures_stage_dir, parts, check_existing_symlinks=False)
-            sha = _compute_sha256_file(src_file)
-            size_bytes = src_file.stat().st_size
-            _atomic_copy_verified(src_file, dst_file, sha)
-            images_meta.append(
-                {
-                    "relative_path": rel_posix,
-                    "size_bytes": size_bytes,
-                    "sha256": sha,
-                }
-            )
+        if minio_config is None:
+            for rel_posix, src_file in storage_files:
+                _, parts = _validate_relative_posix_path(rel_posix, label="storage_file")
+                dst_file = _resolve_safe_child(captures_stage_dir, parts, check_existing_symlinks=False)
+                sha = _compute_sha256_file(src_file)
+                size_bytes = src_file.stat().st_size
+                _atomic_copy_verified(src_file, dst_file, sha)
+                images_meta.append(
+                    {
+                        "relative_path": rel_posix,
+                        "size_bytes": size_bytes,
+                        "sha256": sha,
+                    }
+                )
+        else:
+            minio_client = MinioEvidenceClient(minio_config)
+            bucket_objects = {
+                obj.object_key: obj for obj in minio_client.list_objects()
+            }
+            seen_keys: set[str] = set()
+            plan_entries: list[tuple[str, Optional[str], str]] = []
+            for obj_key, db_sha, ann_key in db_image_rows:
+                norm_obj, _ = _validate_relative_posix_path(obj_key, label="object_key")
+                if norm_obj not in seen_keys:
+                    seen_keys.add(norm_obj)
+                    plan_entries.append((norm_obj, db_sha, "original"))
+                if ann_key:
+                    norm_ann, _ = _validate_relative_posix_path(ann_key, label="annotated_key")
+                    if norm_ann not in seen_keys and norm_ann in bucket_objects:
+                        seen_keys.add(norm_ann)
+                        plan_entries.append((norm_ann, None, "annotated"))
+            for obj_key in sorted(bucket_objects):
+                if obj_key.startswith(".") or "/." in obj_key:
+                    continue
+                norm_key, _ = _validate_relative_posix_path(obj_key, label="minio_object")
+                if norm_key not in seen_keys:
+                    seen_keys.add(norm_key)
+                    kind = "annotated" if norm_key.startswith("annotated/") else (
+                        "original" if norm_key.startswith("originals/") else "other"
+                    )
+                    plan_entries.append((norm_key, None, kind))
+
+            for rel_posix, expected_sha, kind in plan_entries:
+                _, parts = _validate_relative_posix_path(rel_posix, label="minio_object")
+                dst_file = _resolve_safe_child(captures_stage_dir, parts, check_existing_symlinks=False)
+                actual_sha, size_bytes = minio_client.download_to_path_verified(
+                    rel_posix, dst_file, expected_sha256=expected_sha
+                )
+                obj_info = bucket_objects.get(rel_posix)
+                images_meta.append(
+                    {
+                        "relative_path": rel_posix,
+                        "size_bytes": size_bytes,
+                        "sha256": actual_sha,
+                        "kind": kind,
+                        "minio_version_id": obj_info.version_id if obj_info else "",
+                    }
+                )
 
         manifest = BackupManifest(
             schema_version=BACKUP_MANIFEST_SCHEMA,
             created_at=datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
             source_dbname=source_dbname,
-            source_storage_root=str(resolved_storage),
+            source_storage_root=resolved_storage_str,
             db_dump_file=DB_DUMP_FILENAME,
             db_dump_sha256=db_dump_sha256,
             table_counts=table_counts,
             khang_ai_manifest_sha256=ai_manifest_sha256,
             images=images_meta,
             manifest_path=str(manifest_path.resolve()),
+            storage_backend="minio" if minio_config is not None else "local_smb",
+            source_minio_endpoint=minio_config.endpoint if minio_config is not None else None,
+            source_minio_bucket=minio_config.bucket if minio_config is not None else None,
         )
         manifest_bytes = (
             json.dumps(asdict(manifest), indent=2, sort_keys=False, ensure_ascii=False) + "\n"
@@ -1477,6 +1588,25 @@ def _assert_isolated_target_db(
     return cleaned
 
 
+def _assert_isolated_target_bucket(
+    target_bucket: str,
+    *,
+    manifest_source_bucket: Optional[str] = None,
+    source_bucket: Optional[str] = None,
+) -> str:
+    cleaned = validate_bucket_name(target_bucket)
+    forbidden = {b.casefold() for b in PROTECTED_MINIO_BUCKETS}
+    if manifest_source_bucket and str(manifest_source_bucket).strip():
+        forbidden.add(str(manifest_source_bucket).strip().casefold())
+    if source_bucket and str(source_bucket).strip():
+        forbidden.add(str(source_bucket).strip().casefold())
+    if cleaned.casefold() in forbidden:
+        raise ValueError(
+            f"Refusing destructive restore into protected or source MinIO bucket {cleaned!r}."
+        )
+    return cleaned
+
+
 def _assert_isolated_target_storage(
     target_storage_root: Path,
     backup_root: Path,
@@ -1490,7 +1620,11 @@ def _assert_isolated_target_storage(
         backup_root.resolve(),
         (backup_root / CAPTURES_SUBDIR).resolve(),
     ]
-    if manifest_source_storage and str(manifest_source_storage).strip():
+    if (
+        manifest_source_storage
+        and str(manifest_source_storage).strip()
+        and not str(manifest_source_storage).strip().lower().startswith(("http://", "https://", "minio://"))
+    ):
         forbidden_roots.append(Path(manifest_source_storage).resolve())
     if source_storage_root is not None and str(source_storage_root).strip():
         forbidden_roots.append(Path(source_storage_root).resolve())
@@ -1552,8 +1686,10 @@ def restore_to_isolated_target(
     source_db_config: Optional[DbConfig] = None,
     source_storage_root: Optional[Union[Path, str]] = None,
     admin_db_config: Optional[DbConfig] = None,
+    target_minio_config: Optional[MinioConfig] = None,
+    source_minio_bucket: Optional[str] = None,
 ) -> RestoreReport:
-    """Restore a backup bundle strictly into an isolated DB and storage directory."""
+    """Restore a backup bundle strictly into an isolated DB and storage/MinIO target."""
     backup_root = Path(backup_dir)
     manifest, dump_path = _load_and_validate_backup_manifest(backup_root)
 
@@ -1563,6 +1699,13 @@ def restore_to_isolated_target(
         manifest_source_dbname=manifest_source_db,
         source_db_config=source_db_config,
     )
+
+    if target_minio_config is not None:
+        _assert_isolated_target_bucket(
+            target_minio_config.bucket,
+            manifest_source_bucket=manifest.get("source_minio_bucket"),
+            source_bucket=source_minio_bucket,
+        )
 
     resolved_target_storage = _assert_isolated_target_storage(
         Path(target_storage_root),
@@ -1664,6 +1807,24 @@ def restore_to_isolated_target(
     for _, src_file, dst_file, expected_sha, _ in validated_transfers:
         _atomic_copy_verified(src_file, dst_file, expected_sha)
 
+    if target_minio_config is not None:
+        target_minio_client = MinioEvidenceClient(target_minio_config)
+        target_minio_client.ensure_bucket_ready(enable_versioning=True)
+        for norm_rel, src_file, _, expected_sha, _ in validated_transfers:
+            if target_minio_client.object_exists(norm_rel):
+                status = target_minio_client.verify_object_sha256(norm_rel, expected_sha)
+                if status != "matching":
+                    raise ValueError(
+                        f"Isolated MinIO bucket {target_minio_config.bucket!r} already contains {norm_rel!r} with mismatched hash ({status})."
+                    )
+            else:
+                target_minio_client.upload_from_path_verified(
+                    src_file,
+                    norm_rel,
+                    expected_sha,
+                    metadata={"restored-from-db": manifest_source_db or "unknown"},
+                )
+
     with _open_readonly_or_admin_connection(target_db_config, admin_target_cfg) as verify_conn:
         table_counts = _count_core_tables(verify_conn)
         verify_conn.rollback()
@@ -1671,10 +1832,16 @@ def restore_to_isolated_target(
     return RestoreReport(
         source_dbname=manifest_source_db,
         target_dbname=target_dbname,
-        target_storage_root=str(resolved_target_storage),
+        target_storage_root=(
+            target_minio_config.safe_label()
+            if target_minio_config is not None
+            else str(resolved_target_storage)
+        ),
         restored_image_count=len(validated_transfers),
         table_counts=table_counts,
         restored_at=datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+        storage_backend="minio" if target_minio_config is not None else "local_smb",
+        target_minio_bucket=target_minio_config.bucket if target_minio_config is not None else None,
     )
 
 
@@ -1893,13 +2060,15 @@ def verify_restored_environment(
     target_storage_root: Union[Path, str],
     *,
     admin_db_config: Optional[DbConfig] = None,
+    target_minio_config: Optional[MinioConfig] = None,
 ) -> VerificationReport:
-    """Verify DB table counts, restored physical images, and RSA-PSS decision signatures."""
+    """Verify DB table counts, restored physical images (disk or MinIO), and RSA-PSS signatures."""
     backup_root = Path(backup_dir)
     manifest, _ = _load_and_validate_backup_manifest(backup_root)
     target_dbname = _validate_dbname(target_db_config.dbname, label="target_dbname")
     storage_root = Path(target_storage_root)
     resolved_storage = storage_root.resolve()
+    target_minio_client = MinioEvidenceClient(target_minio_config) if target_minio_config is not None else None
 
     effective_admin = admin_db_config or resolve_admin_db_config(target_db_config)
     effective_admin = DbConfig(
@@ -1944,6 +2113,21 @@ def verify_restored_environment(
         checked_image_keys.add(key)
         try:
             norm_rel, parts = _validate_relative_posix_path(key, label="object_key")
+        except ValueError:
+            _record_corrupted(key)
+            return
+
+        if target_minio_client is not None:
+            status = target_minio_client.verify_object_sha256(norm_rel, expected_sha)
+            if status == "matching":
+                return
+            if status == "missing":
+                _record_missing(norm_rel)
+            else:
+                _record_corrupted(norm_rel)
+            return
+
+        try:
             candidate = _resolve_safe_child(
                 storage_root, parts, check_existing_symlinks=storage_root.exists()
             )
@@ -2034,7 +2218,11 @@ def verify_restored_environment(
     return VerificationReport(
         passed=passed,
         target_dbname=target_dbname,
-        target_storage_root=str(resolved_storage),
+        target_storage_root=(
+            target_minio_config.safe_label()
+            if target_minio_config is not None
+            else str(resolved_storage)
+        ),
         table_counts_checked=len(CORE_TABLES),
         table_count_mismatches=table_count_mismatches,
         images_checked=len(checked_image_keys),
@@ -2043,4 +2231,6 @@ def verify_restored_environment(
         decisions_checked=decisions_checked,
         signature_failures=signature_failures,
         warnings=warnings,
+        storage_backend="minio" if target_minio_config is not None else "local_smb",
+        target_minio_bucket=target_minio_config.bucket if target_minio_config is not None else None,
     )

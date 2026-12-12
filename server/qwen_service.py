@@ -1935,16 +1935,35 @@ class QwenVlmRequestHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         if self.path.partition("?")[0] in ("/", "/health", "/api/v1/health"):
-            self._send_json(
-                200,
-                {
-                    "status": "ok",
-                    "service": "AgroScan Qwen-VL REST Service",
-                    "schema_version": SCHEMA_VERSION,
-                    "model": self.model_name,
-                    "lm_studio_url": self.lm_studio_url,
-                },
-            )
+            payload: dict[str, Any] = {
+                "status": "ok",
+                "service": "AgroScan Qwen-VL REST Service",
+                "schema_version": SCHEMA_VERSION,
+                "model": self.model_name,
+                "lm_studio_url": self.lm_studio_url,
+            }
+            try:
+                from agroscan.services.evidence_service import resolve_storage_backend
+                from agroscan.services.minio_storage_service import (
+                    MinioEvidenceClient,
+                    resolve_minio_config,
+                )
+
+                backend = resolve_storage_backend()
+                payload["storage_backend"] = backend
+                if backend == "minio":
+                    cfg = resolve_minio_config()
+                    ok, latency_ms, msg = MinioEvidenceClient(cfg).probe(timeout_s=1.5)
+                    payload["minio"] = {
+                        "status": "ok" if ok else "error",
+                        "endpoint": cfg.endpoint,
+                        "bucket": cfg.bucket,
+                        "latency_ms": latency_ms,
+                        "detail": msg,
+                    }
+            except Exception as exc:  # noqa: BLE001
+                payload["minio"] = {"status": "error", "detail": str(exc)}
+            self._send_json(200, payload)
             return
         self._send_json(404, {"error": "Not Found"})
 

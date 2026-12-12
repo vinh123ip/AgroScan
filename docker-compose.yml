@@ -1,0 +1,98 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: agroscan-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${AGROSCAN_DB_NAME:-agroscan_dev}
+      POSTGRES_USER: ${AGROSCAN_DB_ADMIN_USER:-postgres}
+      POSTGRES_PASSWORD: ${AGROSCAN_DB_ADMIN_PASSWORD:-agroscan_pg_dev}
+      AGROSCAN_DB_USER: ${AGROSCAN_DB_USER:-agro_user}
+      AGROSCAN_DB_PASSWORD: ${AGROSCAN_DB_PASSWORD:-agroscan_app_dev}
+    ports:
+      - "${AGROSCAN_BIND_ADDR:-127.0.0.1}:${AGROSCAN_DB_PORT:-5432}:5432"
+    volumes:
+      - agroscan_pg_data:/var/lib/postgresql/data
+      - ./scripts/db_v1_2:/agroscan_sql:ro
+      - ./scripts/docker_pg_init.sh:/docker-entrypoint-initdb.d/00_agroscan_init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${AGROSCAN_DB_ADMIN_USER:-postgres} -d ${AGROSCAN_DB_NAME:-agroscan_dev}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  minio:
+    image: minio/minio:RELEASE.2025-02-28T09-55-16Z
+    container_name: agroscan-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+    ports:
+      - "${AGROSCAN_BIND_ADDR:-127.0.0.1}:${AGROSCAN_MINIO_PORT:-9000}:9000"
+      - "${AGROSCAN_BIND_ADDR:-127.0.0.1}:${AGROSCAN_MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - agroscan_minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  minio-init:
+    image: minio/mc:RELEASE.2025-02-21T16-00-46Z
+    container_name: agroscan-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+      AGROSCAN_MINIO_BUCKET: ${AGROSCAN_MINIO_BUCKET:-agroscan-evidence}
+      AGROSCAN_MINIO_ACCESS_KEY: ${AGROSCAN_MINIO_ACCESS_KEY:-agroscan_minio}
+      AGROSCAN_MINIO_SECRET_KEY: ${AGROSCAN_MINIO_SECRET_KEY:-agroscan_minio_secret}
+      AGROSCAN_MINIO_OBJECT_LOCK: ${AGROSCAN_MINIO_OBJECT_LOCK:-false}
+    entrypoint: ["/bin/sh", "/minio_init.sh"]
+    volumes:
+      - ./scripts/minio_init.sh:/minio_init.sh:ro
+    restart: "no"
+
+  health-api:
+    build:
+      context: .
+      dockerfile: Dockerfile.health
+    container_name: agroscan-health-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    environment:
+      AGROSCAN_DB_HOST: postgres
+      AGROSCAN_DB_PORT: 5432
+      AGROSCAN_DB_NAME: ${AGROSCAN_DB_NAME:-agroscan_dev}
+      AGROSCAN_DB_USER: ${AGROSCAN_DB_USER:-agro_user}
+      AGROSCAN_DB_PASSWORD: ${AGROSCAN_DB_PASSWORD:-agroscan_app_dev}
+      AGROSCAN_STORAGE_BACKEND: ${AGROSCAN_STORAGE_BACKEND:-minio}
+      AGROSCAN_MINIO_ENDPOINT: minio:9000
+      AGROSCAN_MINIO_BUCKET: ${AGROSCAN_MINIO_BUCKET:-agroscan-evidence}
+      AGROSCAN_MINIO_SECURE: "false"
+      AGROSCAN_MINIO_REGION: ${AGROSCAN_MINIO_REGION:-us-east-1}
+      AGROSCAN_MINIO_ACCESS_KEY: ${AGROSCAN_MINIO_ACCESS_KEY:-agroscan_minio}
+      AGROSCAN_MINIO_SECRET_KEY: ${AGROSCAN_MINIO_SECRET_KEY:-agroscan_minio_secret}
+      AGROSCAN_VLM_URL: ${AGROSCAN_VLM_URL:-http://host.docker.internal:8000}
+    ports:
+      - "${AGROSCAN_BIND_ADDR:-127.0.0.1}:${AGROSCAN_HEALTH_PORT:-8001}:8001"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+volumes:
+  agroscan_pg_data:
+  agroscan_minio_data:

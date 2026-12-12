@@ -222,6 +222,9 @@ class EvidenceImage:
     coverage_note: str = ""
     fallback_detection: Optional["DetectionResult"] = None
     defect_classification_available: bool = True
+    annotated_key: str = ""
+    storage_backend: str = "local_smb"
+    minio_version_id: str = ""
 
 
 @dataclass(frozen=True)
