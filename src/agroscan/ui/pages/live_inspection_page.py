@@ -91,6 +91,37 @@ _ACTIVE_PREVIEW_LIFETIMES: weakref.WeakSet["_PreviewLifetime"] = weakref.WeakSet
 _ATEXIT_SHUTTING_DOWN = False
 
 
+class _CollapsibleVlmScrollArea(QScrollArea):
+    """ScrollArea that completely locks internal scrolling until expanded."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._scroll_enabled = False
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.verticalScrollBar().valueChanged.connect(self._guard_collapsed_scroll)
+
+    def set_scroll_enabled(self, enabled: bool) -> None:
+        self._scroll_enabled = bool(enabled)
+        self.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+            if self._scroll_enabled
+            else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        if not self._scroll_enabled:
+            self.verticalScrollBar().setValue(0)
+
+    def _guard_collapsed_scroll(self, value: int) -> None:
+        if not self._scroll_enabled and value != 0:
+            self.verticalScrollBar().setValue(0)
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        if not self._scroll_enabled:
+            event.ignore()
+            return
+        super().wheelEvent(event)
+
+
 class _PreviewLifetime(QObject):
     """Keep preview QThreads parented safely outside LiveInspectionPage lifetime."""
 
@@ -946,12 +977,11 @@ class LiveInspectionPage(QWidget):
         self.deep_suggestion.setVisible(False)
         self._vlm_expanded = False
         self.vlm_panel = VlmResultPanel()
-        self.vlm_scroll = QScrollArea()
+        self.vlm_scroll = _CollapsibleVlmScrollArea()
         self.vlm_scroll.setObjectName("VlmScrollArea")
         self.vlm_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.vlm_scroll.setWidgetResizable(True)
-        self.vlm_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.vlm_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.vlm_scroll.set_scroll_enabled(False)
         self.vlm_scroll.setStyleSheet(
             "QScrollArea#VlmScrollArea { background: transparent; border: none; } "
             "QScrollArea#VlmScrollArea > QWidget > QWidget { background: transparent; }"
@@ -2442,11 +2472,10 @@ class LiveInspectionPage(QWidget):
         has_result = self.vlm_panel.state in ("result", "error")
         if not has_result:
             self._vlm_expanded = False
-            self.vlm_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.vlm_scroll.set_scroll_enabled(False)
             self.vlm_scroll.setMinimumHeight(80)
             self.vlm_scroll.setMaximumHeight(180)
             self.btn_vlm_more.setVisible(False)
-            self.vlm_scroll.verticalScrollBar().setValue(0)
             return
 
         content_h = self.vlm_panel.sizeHint().height()
@@ -2454,7 +2483,7 @@ class LiveInspectionPage(QWidget):
         if self._vlm_expanded and needs_more:
             self.vlm_scroll.setMinimumHeight(min(content_h, expanded_h))
             self.vlm_scroll.setMaximumHeight(expanded_h)
-            self.vlm_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            self.vlm_scroll.set_scroll_enabled(True)
             self.btn_vlm_more.setText("Show less")
             self.btn_vlm_more.setVisible(True)
         else:
@@ -2462,8 +2491,7 @@ class LiveInspectionPage(QWidget):
             target_h = min(max(content_h, 140), collapsed_h)
             self.vlm_scroll.setMinimumHeight(target_h)
             self.vlm_scroll.setMaximumHeight(collapsed_h)
-            self.vlm_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            self.vlm_scroll.verticalScrollBar().setValue(0)
+            self.vlm_scroll.set_scroll_enabled(False)
             self.btn_vlm_more.setText("Show more")
             self.btn_vlm_more.setVisible(needs_more)
 
