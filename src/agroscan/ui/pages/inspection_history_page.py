@@ -210,6 +210,69 @@ class InspectionHistoryPage(ScrollPage):
 
         self.detail_widget = RecordDetailWidget(role=self._current_user.role if self._current_user else None)
         self.body.addWidget(self.detail_widget)
+
+        # 4. Role-scoped Audit Log Explorer (3.4.5.7 / US28: Admin & Reviewer only)
+        self.audit_explorer_card = SectionCard(tr("history.audit.title"))
+        audit_row1 = QHBoxLayout()
+        audit_row1.setSpacing(10)
+        self.audit_actor_edit = QLineEdit()
+        self.audit_actor_edit.setObjectName("FormField")
+        self.audit_actor_edit.setMinimumWidth(0)
+        self.audit_actor_edit.setPlaceholderText(tr("history.audit.actor_placeholder"))
+        audit_row1.addWidget(self.audit_actor_edit, 1)
+
+        self.audit_lot_edit = QLineEdit()
+        self.audit_lot_edit.setObjectName("FormField")
+        self.audit_lot_edit.setMinimumWidth(0)
+        self.audit_lot_edit.setPlaceholderText(tr("history.audit.lot_placeholder"))
+        audit_row1.addWidget(self.audit_lot_edit, 1)
+
+        self.audit_action_edit = QLineEdit()
+        self.audit_action_edit.setObjectName("FormField")
+        self.audit_action_edit.setMinimumWidth(0)
+        self.audit_action_edit.setPlaceholderText(tr("history.audit.action_placeholder"))
+        audit_row1.addWidget(self.audit_action_edit, 1)
+        self.audit_explorer_card.body.addLayout(audit_row1)
+
+        audit_row2 = QHBoxLayout()
+        audit_row2.setSpacing(10)
+        self.audit_date_check = QCheckBox(tr("history.audit.date_filter"))
+        self.audit_date_check.setChecked(False)
+        audit_row2.addWidget(self.audit_date_check)
+
+        self.audit_start_date = QDateEdit()
+        self.audit_start_date.setObjectName("FormField")
+        self.audit_start_date.setCalendarPopup(True)
+        self.audit_start_date.setDisplayFormat("yyyy-MM-dd")
+        self.audit_start_date.setDate(QDate.currentDate().addDays(-14))
+        self.audit_start_date.setEnabled(False)
+        audit_row2.addWidget(self.audit_start_date)
+
+        self.audit_end_date = QDateEdit()
+        self.audit_end_date.setObjectName("FormField")
+        self.audit_end_date.setCalendarPopup(True)
+        self.audit_end_date.setDisplayFormat("yyyy-MM-dd")
+        self.audit_end_date.setDate(QDate.currentDate())
+        self.audit_end_date.setEnabled(False)
+        audit_row2.addWidget(self.audit_end_date)
+
+        audit_row2.addStretch()
+        self.btn_audit_reset = QPushButton(tr("history.reset"))
+        self.btn_audit_reset.setObjectName("SecondaryButton")
+        self.btn_audit_reset.setFixedHeight(38)
+        self.btn_audit_reset.setCursor(Qt.CursorShape.PointingHandCursor)
+        audit_row2.addWidget(self.btn_audit_reset)
+        self.audit_explorer_card.body.addLayout(audit_row2)
+
+        self.audit_count_label = QLabel(tr("history.audit.count", n=0))
+        self.audit_count_label.setObjectName("FormSectionTitle")
+        self.audit_explorer_card.body.addWidget(self.audit_count_label)
+
+        self.audit_explorer_table = DataTable(self._audit_headers())
+        self.audit_explorer_table.setMinimumHeight(140)
+        self.audit_explorer_card.body.addWidget(self.audit_explorer_table)
+        self.audit_explorer_card.setVisible(self._can_view_audit())
+        self.body.addWidget(self.audit_explorer_card)
         self.body.addStretch()
 
         self._search_timer = QTimer(self)
@@ -232,6 +295,32 @@ class InspectionHistoryPage(ScrollPage):
         self.btn_export_cert.clicked.connect(self._on_export_certificate_clicked)
         self.detail_widget.version_selected.connect(self._on_version_selected)
         self.detail_widget.note_added.connect(self._on_note_added)
+        self.audit_actor_edit.textChanged.connect(lambda _: self._apply_audit_filters())
+        self.audit_lot_edit.textChanged.connect(lambda _: self._apply_audit_filters())
+        self.audit_action_edit.textChanged.connect(lambda _: self._apply_audit_filters())
+        self.audit_date_check.toggled.connect(self._on_audit_date_toggled)
+        self.audit_start_date.dateChanged.connect(lambda _: self._apply_audit_filters())
+        self.audit_end_date.dateChanged.connect(lambda _: self._apply_audit_filters())
+        self.btn_audit_reset.clicked.connect(self._on_reset_audit_filters)
+
+    def _can_view_audit(self) -> bool:
+        return self._current_user is not None and self._current_user.role in (
+            Role.ADMIN,
+            Role.REVIEWER,
+        )
+
+    @staticmethod
+    def _audit_headers() -> list[str]:
+        return [
+            tr("history.audit.col.time"),
+            tr("history.audit.col.actor"),
+            tr("history.audit.col.role"),
+            tr("history.audit.col.lot"),
+            tr("history.audit.col.action"),
+            tr("history.audit.col.target"),
+            tr("history.audit.col.outcome"),
+            tr("history.audit.col.details"),
+        ]
 
     @staticmethod
     def _table_headers() -> list[str]:
@@ -260,10 +349,86 @@ class InspectionHistoryPage(ScrollPage):
         for idx, status in enumerate(SessionStatus, 1):
             self.status_combo.setItemText(idx, fmt_status(status.value))
         self.history_table.setHorizontalHeaderLabels(self._table_headers())
+        audit_title_lbl = self.audit_explorer_card.findChild(QLabel, "FormSectionTitle")
+        if audit_title_lbl is not None:
+            audit_title_lbl.setText(tr("history.audit.title").upper())
+        self.audit_actor_edit.setPlaceholderText(tr("history.audit.actor_placeholder"))
+        self.audit_lot_edit.setPlaceholderText(tr("history.audit.lot_placeholder"))
+        self.audit_action_edit.setPlaceholderText(tr("history.audit.action_placeholder"))
+        self.audit_date_check.setText(tr("history.audit.date_filter"))
+        self.btn_audit_reset.setText(tr("history.reset"))
+        self.audit_explorer_table.setHorizontalHeaderLabels(self._audit_headers())
         selected = self.selected_record()
         self.refresh()
         if selected:
             self._on_version_selected(selected)
+
+    def _on_audit_date_toggled(self, enabled: bool) -> None:
+        self.audit_start_date.setEnabled(enabled)
+        self.audit_end_date.setEnabled(enabled)
+        self._apply_audit_filters()
+
+    def _on_reset_audit_filters(self) -> None:
+        for widget in (
+            self.audit_actor_edit,
+            self.audit_lot_edit,
+            self.audit_action_edit,
+            self.audit_date_check,
+        ):
+            widget.blockSignals(True)
+        self.audit_actor_edit.clear()
+        self.audit_lot_edit.clear()
+        self.audit_action_edit.clear()
+        self.audit_date_check.setChecked(False)
+        self.audit_start_date.setEnabled(False)
+        self.audit_end_date.setEnabled(False)
+        for widget in (
+            self.audit_actor_edit,
+            self.audit_lot_edit,
+            self.audit_action_edit,
+            self.audit_date_check,
+        ):
+            widget.blockSignals(False)
+        self._apply_audit_filters()
+
+    def _apply_audit_filters(self) -> None:
+        if not self._can_view_audit() or not hasattr(self._repo, "filter_audit_events"):
+            return
+        start_d: Optional[date] = None
+        end_d: Optional[date] = None
+        if self.audit_date_check.isChecked():
+            qs = self.audit_start_date.date()
+            qe = self.audit_end_date.date()
+            start_d = date(qs.year(), qs.month(), qs.day())
+            end_d = date(qe.year(), qe.month(), qe.day())
+            if end_d < start_d:
+                start_d, end_d = end_d, start_d
+        events = self._repo.filter_audit_events(
+            actor=self.audit_actor_edit.text().strip() or None,
+            lot=self.audit_lot_edit.text().strip() or None,
+            action=self.audit_action_edit.text().strip() or None,
+            start=start_d,
+            end=end_d,
+            requester_role=self._current_user.role if self._current_user else None,
+        )
+        self.audit_count_label.setText(tr("history.audit.count", n=len(events)))
+        self.audit_explorer_table.set_rows(
+            [
+                [
+                    fmt_datetime(ev.timestamp),
+                    ev.actor,
+                    ev.role,
+                    ev.lot_code or ev.order_code or "—",
+                    ev.action,
+                    ev.target_key or ev.target_type or "—",
+                    ev.outcome or "—",
+                    ev.details,
+                ]
+                for ev in events
+            ],
+            events,
+        )
+        self.audit_explorer_table.fit_height_to_rows(min_height=120, max_height=280)
 
     def _on_date_filter_toggled(self, enabled: bool) -> None:
         self.start_date_edit.setEnabled(enabled)
@@ -294,6 +459,7 @@ class InspectionHistoryPage(ScrollPage):
             else list(self._repo.records)
         )
         self._apply_filters()
+        self._apply_audit_filters()
 
     def _on_reset_filters(self) -> None:
         for widget in (
@@ -529,6 +695,7 @@ class InspectionHistoryPage(ScrollPage):
                 )
                 self._displayed_record = updated_rec
                 self.detail_widget.set_record(updated_rec, versions=updated_versions)
+            self._apply_audit_filters()
         except ValueError as exc:
             self.notice_label.setText(f"⚠  {exc}")
             self.notice_label.setVisible(True)

@@ -456,6 +456,7 @@ class RecordDetailWidget(QWidget):
         ])
 
         extra_items = [
+            ("Previous version", record.previous_session_id or "—"),
             ("Lot", session.order.lot_code or session.order.order_code),
             ("Signed lot decision", f"v{session.order.decision_version} · {session.order.lot_outcome}"
              if session.order.lot_outcome else "None recorded"),

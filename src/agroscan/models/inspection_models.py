@@ -467,13 +467,19 @@ class AttributedNote:
 
 @dataclass
 class AuditEvent:
-    """Một mốc sự kiện trong Audit Trail của phiên kiểm định (3.4.5.9)."""
+    """One chronological event in the inspection or lot Audit Trail (3.4.5.7, 3.4.5.9)."""
 
-    action:    str
-    actor:     str
-    role:      str
-    timestamp: datetime = field(default_factory=datetime.now)
-    details:   str = ""
+    action:      str
+    actor:       str
+    role:        str
+    timestamp:   datetime = field(default_factory=datetime.now)
+    details:     str = ""
+    target_type: str = ""
+    target_key:  str = ""
+    lot_code:    str = ""
+    order_code:  str = ""
+    outcome:     str = ""
+    event_id:    str = ""
 
 
 @dataclass
@@ -492,6 +498,7 @@ class InspectionRecord:
     whole_box_confirmed: bool = False
     manual_fallback_reason: str = ""
     retryable_error: Optional[str] = None
+    previous_session_id: Optional[str] = None
 
     @property
     def session_id(self) -> str:

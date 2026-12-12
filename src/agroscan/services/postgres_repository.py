@@ -731,7 +731,7 @@ class PostgresRepository:
                        submitted.details->'workstation_vlm_simulated', ev.demo, i.attempt_no,
                        i.coverage->>'confirmed', submitted.details->'view_zones',
                        submitted.details->>'manual_fallback_reason',
-                       submitted.details->>'retryable_error'
+                       submitted.details->>'retryable_error', i.previous_id
                 FROM agroscan.inspections i
                 JOIN agroscan.sample_selections s ON s.id=i.selection_id
                 JOIN boxes b ON b.id=s.box_id
@@ -793,7 +793,7 @@ class PostgresRepository:
             (identifier, lot_id, number, inspector, station, state, started, result,
              reviewer, notes, reviewed, verdict, image_ids, observed, ratios,
              inspection_notes, vlm_payload, vlm_simulated, demo, attempt, confirmed, zones,
-             manual_fallback_reason, retryable_error) = row
+             manual_fallback_reason, retryable_error, previous_id) = row
             order = orders[lot_id]
             session = InspectionSession(
                 f"INS-{identifier}", BoxCode(order.order_code.upper(), number, order.total_boxes),
@@ -834,6 +834,7 @@ class PostgresRepository:
                 attributed_notes=notes_by_id[str(identifier)],
                 manual_fallback_reason=manual_fallback_reason or "",
                 retryable_error=retryable_error or None,
+                previous_session_id=(f"INS-{previous_id}" if previous_id is not None else None),
             ))
         return records
 
@@ -2330,4 +2331,224 @@ class PostgresRepository:
                 continue
             result.append(record)
         return result
+
+    def filter_audit_events(
+        self,
+        *,
+        actor: Optional[str] = None,
+        lot: Optional[str] = None,
+        action: Optional[str] = None,
+        start: Optional[Union[date, datetime]] = None,
+        end: Optional[Union[date, datetime]] = None,
+        requester_role: Optional[Role] = None,
+        limit: int = 200,
+    ) -> list[AuditEvent]:
+        """Query audit_logs filtered by actor, lot/order, action, and time range (3.4.5.7 / US28).
+
+        Only Admin and Reviewer roles are permitted when ``requester_role`` is supplied.
+        """
+        if requester_role is not None and requester_role not in (Role.ADMIN, Role.REVIEWER):
+            raise PermissionError("Only Admin or Reviewer roles can query audit logs.")
+
+        actor_needle = (actor or "").strip()
+        lot_needle = (lot or "").strip()
+        action_needle = (action or "").strip()
+        row_limit = max(1, int(limit or 200))
+
+        conditions: list[str] = []
+        params: list[object] = []
+        if actor_needle:
+            conditions.append("actor_login ILIKE %s")
+            params.append(f"%{actor_needle}%")
+        if lot_needle:
+            conditions.append(
+                "(lot_code ILIKE %s OR order_code ILIKE %s OR coalesce(resolved_lot_id::text, '') = %s)"
+            )
+            params.extend([f"%{lot_needle}%", f"%{lot_needle}%", lot_needle])
+        if action_needle:
+            conditions.append("action ILIKE %s")
+            params.append(f"%{action_needle}%")
+
+        where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        sql = f"""
+            WITH resolved AS (
+                SELECT a.id,
+                       a.occurred_at,
+                       a.action,
+                       coalesce(u.login, 'System') AS actor_login,
+                       CASE
+                           WHEN u.can_review THEN 'Reviewer'
+                           WHEN u.role IS NOT NULL THEN initcap(u.role)
+                           ELSE 'System'
+                       END AS actor_role,
+                       a.target_type,
+                       a.target_key,
+                       a.details,
+                       coalesce(
+                           l_direct.lot_code,
+                           l_insp.lot_code,
+                           l_sel.lot_code,
+                           l_img.lot_code,
+                           l_dec.lot_code,
+                           l_ord.lot_code,
+                           a.details->>'lot_code',
+                           ''
+                       ) AS lot_code,
+                       coalesce(
+                           o_direct.order_code,
+                           o_insp.order_code,
+                           o_sel.order_code,
+                           o_img.order_code,
+                           o_dec.order_code,
+                           o_ord.order_code,
+                           a.details->>'order_code',
+                           ''
+                       ) AS order_code,
+                       coalesce(
+                           l_direct.id,
+                           l_insp.id,
+                           l_sel.id,
+                           l_img.id,
+                           l_dec.id,
+                           l_ord.id
+                       ) AS resolved_lot_id,
+                       coalesce(
+                           CASE WHEN i_direct.id IS NOT NULL
+                                THEN 'INS-' || i_direct.id || ' (v' || i_direct.attempt_no || ')' END,
+                           CASE WHEN d_direct.id IS NOT NULL
+                                THEN 'DEC-' || d_direct.id || ' (v' || d_direct.version || ')' END,
+                           a.target_type || ':' || a.target_key
+                       ) AS record_ref,
+                       coalesce(
+                           a.details->>'outcome',
+                           a.details->>'decision',
+                           a.details->>'validation',
+                           CASE WHEN a.action = 'signature_verified' THEN 'verified' END,
+                           CASE WHEN a.action = 'review_note_added' THEN 'recorded' END,
+                           i_direct.box_result,
+                           d_direct.outcome,
+                           ''
+                       ) AS outcome
+                FROM agroscan.audit_logs a
+                LEFT JOIN agroscan.users u ON u.id = a.actor_id
+                LEFT JOIN agroscan.lots l_direct
+                    ON a.target_type = 'lot'
+                       AND l_direct.id = CASE
+                           WHEN a.target_key ~ '^-?[0-9]+$' AND length(a.target_key) <= 18 THEN a.target_key::bigint
+                       END
+                LEFT JOIN agroscan.orders o_direct ON o_direct.id = l_direct.order_id
+                LEFT JOIN agroscan.inspections i_direct
+                    ON a.target_type = 'inspection'
+                       AND i_direct.id = CASE
+                           WHEN a.target_key ~ '^-?[0-9]+$' AND length(a.target_key) <= 18 THEN a.target_key::bigint
+                       END
+                LEFT JOIN agroscan.sample_selections s_insp ON s_insp.id = i_direct.selection_id
+                LEFT JOIN agroscan.boxes b_insp ON b_insp.id = s_insp.box_id
+                LEFT JOIN agroscan.lots l_insp ON l_insp.id = b_insp.lot_id
+                LEFT JOIN agroscan.orders o_insp ON o_insp.id = l_insp.order_id
+                LEFT JOIN agroscan.sample_selections s_direct
+                    ON a.target_type = 'selection'
+                       AND s_direct.id = CASE
+                           WHEN a.target_key ~ '^-?[0-9]+$' AND length(a.target_key) <= 18 THEN a.target_key::bigint
+                       END
+                LEFT JOIN agroscan.boxes b_sel ON b_sel.id = s_direct.box_id
+                LEFT JOIN agroscan.lots l_sel ON l_sel.id = b_sel.lot_id
+                LEFT JOIN agroscan.orders o_sel ON o_sel.id = l_sel.order_id
+                LEFT JOIN agroscan.inspection_images im_direct
+                    ON a.target_type = 'image'
+                       AND im_direct.id = CASE
+                           WHEN a.target_key ~ '^-?[0-9]+$' AND length(a.target_key) <= 18 THEN a.target_key::bigint
+                       END
+                LEFT JOIN agroscan.inspection_batches g_img ON g_img.id = im_direct.batch_id
+                LEFT JOIN agroscan.inspections i_img ON i_img.id = g_img.inspection_id
+                LEFT JOIN agroscan.sample_selections s_img ON s_img.id = i_img.selection_id
+                LEFT JOIN agroscan.boxes b_img ON b_img.id = s_img.box_id
+                LEFT JOIN agroscan.lots l_img ON l_img.id = b_img.lot_id
+                LEFT JOIN agroscan.orders o_img ON o_img.id = l_img.order_id
+                LEFT JOIN agroscan.lot_decisions d_direct
+                    ON a.target_type = 'decision'
+                       AND d_direct.id = CASE
+                           WHEN a.target_key ~ '^-?[0-9]+$' AND length(a.target_key) <= 18 THEN a.target_key::bigint
+                       END
+                LEFT JOIN agroscan.lots l_dec ON l_dec.id = d_direct.lot_id
+                LEFT JOIN agroscan.orders o_dec ON o_dec.id = l_dec.order_id
+                LEFT JOIN agroscan.orders o_ord
+                    ON a.target_type = 'order'
+                       AND o_ord.id = CASE
+                           WHEN a.target_key ~ '^-?[0-9]+$' AND length(a.target_key) <= 18 THEN a.target_key::bigint
+                       END
+                LEFT JOIN LATERAL (
+                    SELECT id, lot_code FROM agroscan.lots
+                    WHERE order_id = o_ord.id ORDER BY id LIMIT 1
+                ) l_ord ON o_ord.id IS NOT NULL
+            )
+            SELECT id, occurred_at, action, actor_login, actor_role, target_type, target_key,
+                   lot_code, order_code, record_ref, outcome, details
+            FROM resolved
+            {where_sql}
+            ORDER BY occurred_at DESC, id DESC
+        """
+        start_dt = (
+            start.astimezone().replace(tzinfo=None)
+            if isinstance(start, datetime) and start.tzinfo is not None
+            else start
+        )
+        end_dt = (
+            end.astimezone().replace(tzinfo=None)
+            if isinstance(end, datetime) and end.tzinfo is not None
+            else end
+        )
+        events: list[AuditEvent] = []
+        with self._connection() as conn, conn.cursor() as cur:
+            cur.execute(sql, tuple(params))
+            for (
+                event_id, occurred_at, ev_action, actor_login, actor_role,
+                target_type, target_key, lot_code, order_code, record_ref, outcome, details,
+            ) in cur.fetchall():
+                ts = _local(occurred_at)
+                if start_dt is not None:
+                    if isinstance(start_dt, datetime):
+                        if ts < start_dt:
+                            continue
+                    elif ts.date() < start_dt:
+                        continue
+                if end_dt is not None:
+                    if isinstance(end_dt, datetime):
+                        if ts > end_dt:
+                            continue
+                    elif ts.date() > end_dt:
+                        continue
+                detail_dict = details if isinstance(details, dict) else {}
+                summary = (
+                    detail_dict.get("text")
+                    or detail_dict.get("reason")
+                    or detail_dict.get("explanation_en")
+                    or detail_dict.get("note")
+                    or ""
+                )
+                if not summary:
+                    parts = [
+                        f"{k}={detail_dict[k]}"
+                        for k in ("outcome", "decision", "state", "box_result", "plan_version", "stage")
+                        if detail_dict.get(k) not in (None, "")
+                    ]
+                    summary = ", ".join(parts)
+                events.append(
+                    AuditEvent(
+                        action=ev_action,
+                        actor=actor_login or "System",
+                        role=actor_role or "System",
+                        timestamp=ts,
+                        details=str(summary),
+                        target_type=target_type or "",
+                        target_key=record_ref or target_key or "",
+                        lot_code=lot_code or "",
+                        order_code=order_code or "",
+                        outcome=outcome or "",
+                        event_id=str(event_id),
+                    )
+                )
+                if len(events) >= row_limit:
+                    break
+        return events
 
