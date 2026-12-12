@@ -29,6 +29,7 @@ import threading
 import unittest
 from unittest.mock import patch
 import urllib.parse
+import uuid
 import xml.etree.ElementTree as ET
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -836,6 +837,40 @@ class TestMinioStorageIntegration(unittest.TestCase):
             self.assertEqual(parsed.target_minio_bucket, "agroscan-restore-test")
             # Secret key is never exposed as a CLI flag
             self.assertFalse(any("secret" in opt for action in parser._actions for opt in action.option_strings))
+
+
+@unittest.skipUnless(
+    os.environ.get("AGROSCAN_LIVE_MINIO") == "1",
+    "Set AGROSCAN_LIVE_MINIO=1 with a running MinIO server to run live S3 checks",
+)
+class TestLiveMinioIntegration(unittest.TestCase):
+    """Opt-in smoke test against a live MinIO instance configured via env/.env."""
+
+    def test_live_minio_probe_upload_conflict_and_verify(self) -> None:
+        client = MinioEvidenceClient(resolve_minio_config())
+        client.ensure_bucket_ready(enable_versioning=True)
+        ok, _, detail = client.probe()
+        self.assertTrue(ok, detail)
+
+        sha = hashlib.sha256(_SAMPLE_PNG_BYTES).hexdigest()
+        object_key = f"originals/demo/live_smoke/{uuid.uuid4().hex}_{sha[:8]}.png"
+        put_res = client.put_immutable_bytes(
+            object_key,
+            _SAMPLE_PNG_BYTES,
+            sha256=sha,
+            content_type="image/png",
+            metadata={"usage-context": "demo", "source-kind": "imported_image"},
+        )
+        self.assertEqual(put_res.sha256, sha)
+        with self.assertRaises(MinioImmutableConflictError):
+            client.put_immutable_bytes(
+                object_key,
+                _SAMPLE_PNG_BYTES,
+                sha256=sha,
+                content_type="image/png",
+            )
+        self.assertEqual(client.verify_object_sha256(object_key, sha), "matching")
+        self.assertEqual(client.verify_object_sha256(f"{object_key}.missing", sha), "missing")
 
 
 if __name__ == "__main__":

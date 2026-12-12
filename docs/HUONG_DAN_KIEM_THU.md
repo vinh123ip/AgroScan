@@ -291,6 +291,9 @@ Mô hình bảo vệ đồ án tách rõ **Máy Server (PC Case)** chạy hạ t
 # 1. Bộ kiểm thử tích hợp MinIO S3, FastAPI /health & Backup/Restore (chạy độc lập bằng mock S3 loopback)
 .\.venv\Scripts\python.exe -B -m unittest tests.test_minio_storage_integration -v
 
+# 1b. Chạy smoke test trực tiếp vào MinIO server thật trên PC Case (khi MinIO đã bật và cấu hình .env)
+$env:AGROSCAN_LIVE_MINIO="1"; .\.venv\Scripts\python.exe -B -m unittest tests.test_minio_storage_integration -v
+
 # 2. Sao lưu đồng bộ PostgreSQL (MVCC snapshot) + toàn bộ object từ MinIO bucket
 .\.venv\Scripts\python.exe scripts/venue_backup_restore.py backup --storage-backend minio --backup-dir .\backups\venue_01
 
